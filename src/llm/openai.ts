@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
-import { buildOpenAIClientOptions, getEnv } from './openaiClientOptions';
+import { buildOpenAIClientOptions, resolveOpenAIApiKey, getEnv } from './openaiClientOptions';
 import { Logger } from '../utils/logger';
-import type { ChatCompletionTool, ChatCompletionToolChoiceOption, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { ChatCompletionTool, ChatCompletionToolChoiceOption, ChatCompletionMessageParam, ChatCompletionReasoningEffort } from 'openai/resources/chat/completions';
 
 // The API-key check lives in getOpenAIClient(), where the client is actually
 // created — importing the package must not throw for users of non-OpenAI
@@ -103,7 +103,7 @@ let cachedIdentity: string | null = null;
 // Get cached OpenAI client instance. Rebuilds when the API key or base URL
 // changes so a rotated/updated credential is picked up without a restart.
 export async function getOpenAIClient(): Promise<OpenAI> {
-    const apiKey = getEnv('OPENAI_API_KEY');
+    const apiKey = resolveOpenAIApiKey();
     if (!apiKey) {
         throw new Error('OPENAI_API_KEY not found in environment variables');
     }
@@ -158,12 +158,59 @@ export interface OpenAIServiceOptions {
     dangerouslyAllowBrowser?: boolean;
 }
 
+export const DEFAULT_OPENAI_SERVICE_MODEL = 'gpt-6-luna';
+
+const LUNA_MODEL_RE = /^gpt-6-luna(?:$|-)/i;
+const REASONING_FAMILY_RE = /^(gpt-5|gpt-6|o1|o3|o4)(?:$|[.-])/i;
+
+function bareOpenAIModel(model: string): string {
+    return model.split('/').pop() ?? model;
+}
+
+export function openaiSamplingParams(
+    model: string,
+    temperature: number,
+    hasTools = false,
+    hasCustomSampling = false
+): {
+    temperature?: number;
+    reasoning_effort?: ChatCompletionReasoningEffort;
+} {
+    const bare = bareOpenAIModel(model);
+    const customTemperature = temperature !== 0.7;
+    // Chat Completions only supports tools and custom sampling on Luna
+    // at reasoning effort "none". The installed SDK predates that value.
+    if (LUNA_MODEL_RE.test(bare)) {
+        if (hasTools || customTemperature || hasCustomSampling) {
+            return {
+                reasoning_effort: 'none' as ChatCompletionReasoningEffort,
+                ...(customTemperature ? { temperature } : {}),
+            };
+        }
+        return {};
+    }
+    if (REASONING_FAMILY_RE.test(bare)) {
+        return {};
+    }
+    return { temperature };
+}
+
+export function openaiTokenLimitParam(
+    model: string,
+    maxTokens?: number
+): { max_tokens?: number; max_completion_tokens?: number } {
+    if (maxTokens === undefined) return {};
+    return REASONING_FAMILY_RE.test(bareOpenAIModel(model))
+        ? { max_completion_tokens: maxTokens }
+        : { max_tokens: maxTokens };
+}
+
 export class OpenAIService {
     private model: string;
     private client: OpenAI | null = null;
     private options: OpenAIServiceOptions;
 
-    constructor(model: string = 'gpt-5-nano', options: OpenAIServiceOptions = {}) {
+    constructor(model: string = DEFAULT_OPENAI_SERVICE_MODEL, options: OpenAIServiceOptions = {}) {
         this.model = model;
         this.options = options;
         Logger.debug(`OpenAIService initialized with model: ${model}`);
@@ -175,16 +222,14 @@ export class OpenAIService {
             // When explicit credentials/transport are supplied, build a
             // dedicated client so they are honoured instead of the shared
             // env-only singleton.
-            if (this.options.apiKey || this.options.baseURL || this.options.fetch) {
+            const { apiKey, baseURL, fetch, dangerouslyAllowBrowser } = this.options;
+            if (apiKey != null || baseURL || fetch) {
                 this.client = new OpenAI(buildOpenAIClientOptions(
                     {
-                        apiKey: this.options.apiKey || getEnv('OPENAI_API_KEY'),
-                        ...(this.options.baseURL ? { baseURL: this.options.baseURL } : {}),
+                        apiKey: resolveOpenAIApiKey(apiKey, baseURL || undefined),
+                        ...(baseURL ? { baseURL } : {}),
                     },
-                    {
-                        fetch: this.options.fetch,
-                        dangerouslyAllowBrowser: this.options.dangerouslyAllowBrowser,
-                    }
+                    { fetch, dangerouslyAllowBrowser }
                 ));
             } else {
                 this.client = await getOpenAIClient();
@@ -193,15 +238,11 @@ export class OpenAIService {
         return this.client;
     }
 
-    // Reasoning-family models (gpt-5*, o1*, o3*, o4*) reject non-default
-    // temperature with a 400; omit the param for them unless caller-set
-    // temperature differs from the legacy 0.7 default.
-    private temperatureParam(temperature: number): { temperature?: number } {
-        const reasoningFamily = /^(gpt-5|o1|o3|o4)/.test(this.model);
-        if (reasoningFamily && temperature === 0.7) {
-            return {};
-        }
-        return { temperature };
+    private samplingParams(temperature: number, hasTools = false): {
+        temperature?: number;
+        reasoning_effort?: ChatCompletionReasoningEffort;
+    } {
+        return openaiSamplingParams(this.model, temperature, hasTools);
     }
 
     async generateText(
@@ -231,7 +272,7 @@ export class OpenAIService {
             const completion = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature, Boolean(openAITools?.length)),
                     messages: openAIMessages,
                     tools: openAITools,
                     tool_choice,
@@ -286,7 +327,7 @@ export class OpenAIService {
             const completion = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature, Boolean(openAITools?.length)),
                     messages: openAIMessages,
                     tools: openAITools,
                     tool_choice,
@@ -350,7 +391,7 @@ export class OpenAIService {
             const stream = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature, Boolean(openAITools?.length)),
                     messages: openAIMessages,
                     stream: true,
                     tools: openAITools,
@@ -424,7 +465,7 @@ export class OpenAIService {
             const stream = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature),
                     messages: openAIMessages,
                     stream: true
                 }, { signal })
@@ -479,7 +520,7 @@ export class OpenAIService {
             const stream = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature, Boolean(openAITools?.length)),
                     messages: openAIMessages,
                     stream: true,
                     tools: openAITools,
@@ -567,7 +608,7 @@ export class OpenAIService {
             const completion = await this.getClient().then(client =>
                 client.chat.completions.create({
                     model: this.model,
-                    ...this.temperatureParam(temperature),
+                    ...this.samplingParams(temperature, Boolean(openAITools?.length)),
                     messages: openAIMessages,
                     tools: openAITools,
                     tool_choice
