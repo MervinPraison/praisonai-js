@@ -18,15 +18,15 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | Category | Features | Docs | Lines |
 |----------|----------|------|-------|
 | ✅ AGUI | 1 | 1 | 195 |
-| ✅ AI SDK | 38 | 8 | 1144 |
-| ✅ Agent | 110 | 7 | 2998 |
+| ✅ AI SDK | 39 | 8 | 1211 |
+| ✅ Agent | 119 | 7 | 2998 |
 | ✅ Agent-to-Agent (A2A) | 15 | 1 | 342 |
 | ✅ Approval | 18 | 1 | 640 |
 | ✅ Audio | 8 | 1 | 166 |
 | ✅ Auto Generation | 16 | 3 | 618 |
 | ✅ Autonomy | 5 | 1 | 218 |
 | ✅ Bots | 14 | 1 | 184 |
-| ✅ Budget | 2 | 1 | 240 |
+| ✅ Budget | 2 | 1 | 348 |
 | ✅ CLI | 14 | 1 | 148 |
 | ✅ Caching | 2 | 1 | 249 |
 | ✅ Callbacks | 3 | 1 | 211 |
@@ -49,15 +49,15 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Flow | 5 | 1 | 164 |
 | ✅ Gateway | 10 | 1 | 452 |
 | ✅ Guardrails | 18 | 3 | 749 |
-| ✅ Handoffs | 16 | 1 | 447 |
+| ✅ Handoffs | 17 | 1 | 447 |
 | ✅ Hooks | 8 | 1 | 203 |
 | ✅ Image | 4 | 2 | 347 |
 | ✅ Jobs | 20 | 1 | 156 |
-| ✅ Knowledge | 37 | 2 | 352 |
+| ✅ Knowledge | 37 | 2 | 392 |
 | ✅ LLM | 29 | 2 | 279 |
 | ✅ Loops | 11 | 1 | 241 |
-| ✅ MCP | 21 | 4 | 966 |
-| ✅ Memory | 24 | 4 | 857 |
+| ✅ MCP | 22 | 4 | 966 |
+| ✅ Memory | 24 | 4 | 769 |
 | ✅ Middleware | 2 | 1 | 162 |
 | ✅ OCR | 7 | 1 | 253 |
 | ✅ Observability | 12 | 28 | 2692 |
@@ -67,7 +67,7 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Planning | 11 | 2 | 529 |
 | ✅ Plugins | 9 | 2 | 749 |
 | ✅ Prompts | 4 | 2 | 262 |
-| ✅ Providers | 26 | 116 | 8470 |
+| ✅ Providers | 26 | 116 | 8483 |
 | ✅ PubSub | 1 | 1 | 149 |
 | ✅ Query | 7 | 2 | 246 |
 | ✅ RAG | 16 | 2 | 386 |
@@ -82,18 +82,18 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Skills | 9 | 2 | 380 |
 | ✅ Streaming | 2 | 4 | 1217 |
 | ✅ Tasks | 8 | 1 | 320 |
-| ✅ Teams | 1 | 1 | 200 |
+| ✅ Teams | 8 | 1 | 200 |
 | ✅ Telemetry | 6 | 2 | 270 |
 | ✅ Templates | 1 | 2 | 598 |
 | ✅ Token Management | 1 | 1 | 159 |
 | ✅ Tools | 60 | 18 | 3755 |
-| ✅ Tracing | 11 | 3 | 477 |
+| ✅ Tracing | 12 | 3 | 477 |
 | ✅ Vector Store | 9 | 2 | 530 |
 | ✅ Video | 4 | 1 | 150 |
 | ✅ Vision | 4 | 1 | 155 |
 | ✅ Voice | 1 | 2 | 523 |
 | ✅ Web | 6 | 1 | 154 |
-| ✅ Workflows | 8 | 3 | 910 |
+| ✅ Workflows | 8 | 3 | 1009 |
 
 ## Undocumented Categories (Need Documentation)
 

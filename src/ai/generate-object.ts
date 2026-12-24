@@ -5,21 +5,8 @@
  */
 
 import type { Message } from './types';
-
-// Lazy load AI SDK
-let aiSdk: any = null;
-let aiSdkLoaded = false;
-
-async function loadAISDK() {
-  if (aiSdkLoaded) return aiSdk;
-  try {
-    aiSdk = await import('ai');
-    aiSdkLoaded = true;
-    return aiSdk;
-  } catch {
-    return null;
-  }
-}
+import { loadOpenAIProvider, requireAISDK } from './load-ai-sdk';
+import { checkModelRequest } from '../model-harness/guard';
 
 export interface GenerateObjectOptions<T = unknown> {
   /** Model to use */
@@ -95,6 +82,7 @@ export interface StreamObjectResult<T = unknown> {
  * Resolve model string to AI SDK model instance
  */
 async function resolveModel(modelString: string) {
+  checkModelRequest(modelString);
   let provider = 'openai';
   let modelId = modelString;
   
@@ -111,8 +99,7 @@ async function resolveModel(modelString: string) {
   try {
     switch (provider) {
       case 'openai':
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai(modelId);
+        return (await loadOpenAIProvider())(modelId);
       case 'anthropic':
         providerModule = await import('@ai-sdk/anthropic');
         return providerModule.anthropic(modelId);
@@ -120,8 +107,7 @@ async function resolveModel(modelString: string) {
         providerModule = await import('@ai-sdk/google');
         return providerModule.google(modelId);
       default:
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai(modelId);
+        return (await loadOpenAIProvider())(modelId);
     }
   } catch (error: any) {
     throw new Error(`Failed to load provider '${provider}': ${error.message}`);
@@ -136,7 +122,7 @@ async function resolveModel(modelString: string) {
  * import { z } from 'zod';
  * 
  * const result = await generateObject({
- *   model: 'gpt-4o',
+ *   model: 'gpt-6-luna',
  *   schema: z.object({
  *     name: z.string(),
  *     age: z.number()
@@ -149,7 +135,7 @@ async function resolveModel(modelString: string) {
  * @example With JSON schema
  * ```typescript
  * const result = await generateObject({
- *   model: 'gpt-4o',
+ *   model: 'gpt-6-luna',
  *   schema: {
  *     type: 'object',
  *     properties: {
@@ -165,10 +151,7 @@ async function resolveModel(modelString: string) {
 export async function generateObject<T = unknown>(
   options: GenerateObjectOptions<T>
 ): Promise<GenerateObjectResult<T>> {
-  const sdk = await loadAISDK();
-  if (!sdk) {
-    throw new Error('AI SDK not available. Install with: npm install ai @ai-sdk/openai');
-  }
+  const sdk = await requireAISDK('aiGenerateObject');
 
   const model = await resolveModel(options.model);
 
@@ -207,7 +190,7 @@ export async function generateObject<T = unknown>(
  * import { z } from 'zod';
  * 
  * const result = await streamObject({
- *   model: 'gpt-4o',
+ *   model: 'gpt-6-luna',
  *   schema: z.object({
  *     story: z.string(),
  *     characters: z.array(z.string())
@@ -224,10 +207,7 @@ export async function generateObject<T = unknown>(
 export async function streamObject<T = unknown>(
   options: StreamObjectOptions<T>
 ): Promise<StreamObjectResult<T>> {
-  const sdk = await loadAISDK();
-  if (!sdk) {
-    throw new Error('AI SDK not available. Install with: npm install ai @ai-sdk/openai');
-  }
+  const sdk = await requireAISDK('aiStreamObject');
 
   const model = await resolveModel(options.model);
 

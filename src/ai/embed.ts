@@ -4,20 +4,8 @@
  * Provides embed and embedMany functions for text embeddings.
  */
 
-// Lazy load AI SDK
-let aiSdk: any = null;
-let aiSdkLoaded = false;
-
-async function loadAISDK() {
-  if (aiSdkLoaded) return aiSdk;
-  try {
-    aiSdk = await import('ai');
-    aiSdkLoaded = true;
-    return aiSdk;
-  } catch {
-    return null;
-  }
-}
+import { loadOpenAIProvider, requireAISDK } from './load-ai-sdk';
+import { checkModelRequest } from '../model-harness/guard';
 
 export interface EmbedOptions {
   /** Model to use (e.g., 'text-embedding-3-small', 'openai/text-embedding-3-large') */
@@ -67,6 +55,7 @@ export interface EmbedManyResult {
  * Resolve model string to AI SDK embedding model instance
  */
 async function resolveEmbeddingModel(modelString: string) {
+  checkModelRequest(modelString);
   let provider = 'openai';
   let modelId = modelString;
   
@@ -84,14 +73,12 @@ async function resolveEmbeddingModel(modelString: string) {
   try {
     switch (provider) {
       case 'openai':
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai.embedding(modelId);
+        return (await loadOpenAIProvider()).embedding(modelId);
       case 'google':
         providerModule = await import('@ai-sdk/google');
         return providerModule.google.embedding(modelId);
       default:
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai.embedding(modelId);
+        return (await loadOpenAIProvider()).embedding(modelId);
     }
   } catch (error: any) {
     throw new Error(`Failed to load embedding provider '${provider}': ${error.message}`);
@@ -111,10 +98,7 @@ async function resolveEmbeddingModel(modelString: string) {
  * ```
  */
 export async function embed(options: EmbedOptions): Promise<EmbedResult> {
-  const sdk = await loadAISDK();
-  if (!sdk) {
-    throw new Error('AI SDK not available. Install with: npm install ai @ai-sdk/openai');
-  }
+  const sdk = await requireAISDK('aiEmbed');
 
   const model = await resolveEmbeddingModel(options.model);
 
@@ -145,10 +129,7 @@ export async function embed(options: EmbedOptions): Promise<EmbedResult> {
  * ```
  */
 export async function embedMany(options: EmbedManyOptions): Promise<EmbedManyResult> {
-  const sdk = await loadAISDK();
-  if (!sdk) {
-    throw new Error('AI SDK not available. Install with: npm install ai @ai-sdk/openai');
-  }
+  const sdk = await requireAISDK('aiEmbedMany');
 
   const model = await resolveEmbeddingModel(options.model);
 

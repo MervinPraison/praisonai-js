@@ -4,6 +4,7 @@
  */
 
 import { MemoryEntry, MemoryConfig, SearchResult, EmbeddingProvider } from './memory';
+import type { EntrySearch } from '../search/entries';
 
 export interface FileMemoryConfig extends MemoryConfig {
   filePath: string;
@@ -22,7 +23,10 @@ export class FileMemory {
   private filePath: string;
   private entries: Map<string, FileMemoryEntry> = new Map();
   private maxEntries: number;
+  private saveEvictions: boolean;
   private embeddingProvider?: EmbeddingProvider;
+  /** Loaded and filled on the first search. */
+  private finder?: EntrySearch<FileMemoryEntry>;
   private compactionThreshold: number;
   private autoCompact: boolean;
   private initialized: boolean = false;
@@ -33,6 +37,8 @@ export class FileMemory {
   constructor(config: FileMemoryConfig) {
     this.filePath = config.filePath;
     this.maxEntries = config.maxEntries ?? 10000;
+    // The default limit only hides entries: never delete from the file unasked.
+    this.saveEvictions = config.maxEntries !== undefined;
     if (this.maxEntries < 0) {
       throw new RangeError('maxEntries must be non-negative');
     }
@@ -128,8 +134,15 @@ export class FileMemory {
     }
 
     this.entries.set(id, entry);
-    await this.appendEntry(entry);
-    this.enforceLimit();
+    const evicted = this.evictOldest();
+    try {
+      await this.appendEntries([entry, ...evicted.map(({ id }) => ({ id, deleted: true }) as FileMemoryEntry)]);
+    } catch (error) {
+      // Nothing was saved: drop the new entry and leave the evictions for the next add()
+      this.entries.delete(id);
+      for (const old of evicted) old.deleted = false;
+      throw error;
+    }
 
     return entry;
   }
@@ -163,29 +176,15 @@ export class FileMemory {
   }
 
   /**
-   * Search memory by text similarity
+   * The entries that answer `query` best, best first: by meaning with an
+   * embedding provider, by the words of the query without one.
    */
   async search(query: string, limit: number = 5): Promise<SearchResult[]> {
     await this.initialize();
-
-    if (!this.embeddingProvider) {
-      return this.textSearch(query, limit);
-    }
-
-    const queryEmbedding = await this.embeddingProvider.embed(query);
-    const results: SearchResult[] = [];
-
-    for (const entry of this.entries.values()) {
-      if (entry.deleted) continue;
-      if (entry.embedding) {
-        const score = this.cosineSimilarity(queryEmbedding, entry.embedding);
-        results.push({ entry, score });
-      }
-    }
-
-    return results
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+    const active = () => Array.from(this.entries.values()).filter(e => !e.deleted);
+    this.finder ??= new (await import('../search/entries')).EntrySearch<FileMemoryEntry>({ embedder: this.embeddingProvider, newestFirst: true });
+    const hits = await this.finder.search(active, query, limit);
+    return hits.map(({ item, score }) => ({ entry: item, score }));
   }
 
   /**
@@ -198,7 +197,7 @@ export class FileMemory {
     if (!entry || entry.deleted) return false;
 
     entry.deleted = true;
-    await this.appendEntry({ id, deleted: true } as FileMemoryEntry);
+    await this.appendEntries([{ id, deleted: true } as FileMemoryEntry]);
 
     return true;
   }
@@ -275,14 +274,16 @@ export class FileMemory {
       .join('\n');
   }
 
-  private async appendEntry(entry: FileMemoryEntry): Promise<void> {
+  private async appendEntries(entries: FileMemoryEntry[]): Promise<void> {
+    // Entries can be hidden while they wait in the queue; that is not to be saved
+    const lines = entries.map(e => JSON.stringify(e) + '\n').join('');
     // Queue writes to ensure order
     const write = this.writeQueue.then(async () => {
       const fs = await import('fs/promises');
       // A failed append may have left an unfinished JSONL line.
       const separator = this.appendNeedsSeparator ? '\n' : '';
       this.appendNeedsSeparator = true;
-      await fs.appendFile(this.filePath, separator + JSON.stringify(entry) + '\n');
+      await fs.appendFile(this.filePath, separator + lines);
       this.appendNeedsSeparator = false;
     });
     // Report this write's error to its caller without blocking later writes.
@@ -290,53 +291,21 @@ export class FileMemory {
     await write;
   }
 
-  private textSearch(query: string, limit: number): SearchResult[] {
-    const queryLower = query.toLowerCase();
-    const results: SearchResult[] = [];
-
-    for (const entry of this.entries.values()) {
-      if (entry.deleted) continue;
-      const contentLower = entry.content.toLowerCase();
-      if (contentLower.includes(queryLower)) {
-        const score = queryLower.length / contentLower.length;
-        results.push({ entry, score: Math.min(score * 10, 1) });
-      }
-    }
-
-    return results
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
-  }
-
-  private cosineSimilarity(a: number[], b: number[]): number {
-    if (a.length !== b.length) return 0;
-
-    let dotProduct = 0;
-    let normA = 0;
-    let normB = 0;
-
-    for (let i = 0; i < a.length; i++) {
-      dotProduct += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-
-    const denominator = Math.sqrt(normA) * Math.sqrt(normB);
-    return denominator === 0 ? 0 : dotProduct / denominator;
-  }
-
   private generateId(): string {
     return `fmem_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
 
-  private enforceLimit(): void {
+  /** Drop the oldest entries above the limit; returns those whose deletion is to be saved. */
+  private evictOldest(): FileMemoryEntry[] {
     const active = Array.from(this.entries.values()).filter(e => !e.deleted);
-    while (active.length > this.maxEntries) {
-      const oldest = active.shift();
-      if (oldest) {
-        oldest.deleted = true;
-      }
+    const evicted = active.slice(0, Math.max(0, Math.ceil(active.length - this.maxEntries)));
+    if (this.saveEvictions) {
+      for (const entry of evicted) entry.deleted = true;
+      return evicted;
     }
+    // Only hidden: a `deleted` flag would be saved by an update() that is still running
+    for (const { id } of evicted) this.entries.delete(id);
+    return [];
   }
 
   // ============================================================================
@@ -379,7 +348,7 @@ export class FileMemory {
       existing.embedding = await this.embeddingProvider.embed(content);
     }
 
-    await this.appendEntry(existing);
+    await this.appendEntries([existing]);
     return existing;
   }
 
