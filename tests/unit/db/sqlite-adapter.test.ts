@@ -13,6 +13,8 @@
  * the skip into a hard failure for CI.
  */
 
+import { spawn } from 'child_process';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -501,6 +503,29 @@ describeSqlite(sqliteSuiteName, () => {
     await reading.disconnect();
   });
 
+  const itWithNodeSqlite = (() => {
+    try { return require('node:sqlite') && it; } catch { return it.skip; }
+  })();
+  itWithNodeSqlite('waits for another process that is writing instead of losing the row (node:sqlite)', async () => {
+    const file = tmpFile('busy');
+    const adapter = new SqliteDbAdapter({ filename: file, driver: 'node' });
+    await adapter.connect();
+    const other = spawn(process.execPath, ['-e', `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('BEGIN IMMEDIATE');
+      process.stdout.write('writing');
+      setTimeout(() => db.exec('COMMIT'), 300);
+    `, file], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const ended = once(other, 'exit');
+    await once(other.stdout!, 'data');
+
+    await adapter.saveMessage(message({ id: 'm1', sessionId: 's', content: 'kept' }));
+    expect((await adapter.getMessages('s')).map((m) => m.content)).toEqual(['kept']);
+    await ended;
+    await adapter.disconnect();
+  });
+
   it('sqlite ":memory:" is real SQLite but, like memory:, is process-local', async () => {
     const a = createSqliteDbAdapter(':memory:');
     await a.saveMessage(message({ id: 'm1', sessionId: 's', content: 'ephemeral' }));
@@ -567,6 +592,38 @@ describe('db() controls', () => {
 
     expect(adapter.isConnected()).toBe(false);
     expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('explains a missing compiled better-sqlite3 binding', async () => {
+    jest.doMock('better-sqlite3', () => class {
+      constructor() {
+        throw new Error('Could not locate the bindings file. Tried:');
+      }
+    }, { virtual: true });
+    const file = tmpFile('missing-native-binding');
+    const adapter = new SqliteDbAdapter({ filename: file, driver: 'better-sqlite3' });
+
+    try {
+      await expect(adapter.connect()).rejects.toThrow(
+        /compiled binding is missing.*npm rebuild better-sqlite3/,
+      );
+      expect(adapter.isConnected()).toBe(false);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      jest.dontMock('better-sqlite3');
+    }
+  });
+
+  it('does not suggest rebuilding better-sqlite3 for a custom loader', async () => {
+    const adapter = new SqliteDbAdapter({
+      filename: tmpFile('custom-loader'),
+      driverLoader: async () => {
+        throw new Error('Could not locate the bindings file. Tried:');
+      },
+    });
+
+    await expect(adapter.connect()).rejects.toThrow(/custom: Could not locate the bindings file/);
+    await expect(adapter.connect()).rejects.not.toThrow(/npm rebuild better-sqlite3/);
   });
 
   it('better-sqlite3, pinned, either works or explains how to fix its native binding', async () => {

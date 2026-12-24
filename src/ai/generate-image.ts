@@ -4,20 +4,8 @@
  * Provides generateImage function for image generation.
  */
 
-// Lazy load AI SDK
-let aiSdk: any = null;
-let aiSdkLoaded = false;
-
-async function loadAISDK() {
-  if (aiSdkLoaded) return aiSdk;
-  try {
-    aiSdk = await import('ai');
-    aiSdkLoaded = true;
-    return aiSdk;
-  } catch {
-    return null;
-  }
-}
+import { loadOpenAIProvider, requireAISDK } from './load-ai-sdk';
+import { checkModelRequest } from '../model-harness/guard';
 
 export interface GenerateImageOptions {
   /** Model to use (e.g., 'dall-e-3', 'google/imagen-3') */
@@ -62,6 +50,7 @@ export interface GenerateImageResult {
  * Resolve model string to AI SDK image model instance
  */
 async function resolveImageModel(modelString: string) {
+  checkModelRequest(modelString);
   let provider = 'openai';
   let modelId = modelString;
   
@@ -78,14 +67,12 @@ async function resolveImageModel(modelString: string) {
   try {
     switch (provider) {
       case 'openai':
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai.image(modelId);
+        return (await loadOpenAIProvider()).image(modelId);
       case 'google':
         providerModule = await import('@ai-sdk/google');
         return providerModule.google.image(modelId);
       default:
-        providerModule = await import('@ai-sdk/openai');
-        return providerModule.openai.image(modelId);
+        return (await loadOpenAIProvider()).image(modelId);
     }
   } catch (error: any) {
     throw new Error(`Failed to load image provider '${provider}': ${error.message}`);
@@ -117,14 +104,15 @@ async function resolveImageModel(modelString: string) {
  * ```
  */
 export async function generateImage(options: GenerateImageOptions): Promise<GenerateImageResult> {
-  const sdk = await loadAISDK();
-  if (!sdk) {
-    throw new Error('AI SDK not available. Install with: npm install ai @ai-sdk/openai');
-  }
+  const sdk = await requireAISDK('aiGenerateImage');
 
   const model = await resolveImageModel(options.model);
 
-  const result = await sdk.generateImage({
+  // ai 4 and 5 have it under its first name only.
+  const generate = sdk.generateImage ?? sdk.experimental_generateImage;
+  if (!generate) throw new Error("The installed 'ai' package cannot generate images. Update it: npm install ai@latest");
+
+  const result = await generate({
     model,
     prompt: options.prompt,
     n: options.n,

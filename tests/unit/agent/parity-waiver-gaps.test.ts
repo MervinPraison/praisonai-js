@@ -18,7 +18,7 @@ const mockLlm = {
   instances: [] as Array<{ model: string; opts: any }>,
 };
 
-jest.mock('../../../src/llm/openai', () => ({
+jest.mock('../../../src/llm/openai-service', () => ({
   OpenAIService: jest.fn().mockImplementation((model: string, opts: any) => {
     mockLlm.instances.push({ model, opts });
     return {
@@ -133,6 +133,15 @@ describe('default model follows the available credential (Python: _resolve_defau
     expect(resolveDefaultModel()).toBe('google/gemini-3.8-flash');
   });
 
+  it('a Groq or Cohere-only environment gets a model that is not retired', () => {
+    process.env.GROQ_API_KEY = 'gq-test';
+    expect(resolveDefaultModel()).toBe('groq/openai/gpt-oss-120b');
+    delete process.env.GROQ_API_KEY;
+
+    process.env.COHERE_API_KEY = 'co-test';
+    expect(resolveDefaultModel()).toBe('cohere/command-a-03-2025');
+  });
+
   it('control: an OpenAI-only environment is unchanged', () => {
     process.env.OPENAI_API_KEY = 'sk-test';
 
@@ -159,6 +168,12 @@ describe('default model follows the available credential (Python: _resolve_defau
     process.env.OPENAI_MODEL_NAME = 'my-proxy-model';
 
     expect(resolveDefaultModel()).toBe('my-proxy-model');
+  });
+
+  it('uses the product model when the OpenAI override is blank', () => {
+    process.env.OPENAI_MODEL_NAME = '  ';
+    process.env.PRAISONAI_MODEL = ' gpt-4o-mini ';
+    expect((new Agent({ instructions: 'x', ...quiet }) as any).llm).toBe('gpt-4o-mini');
   });
 
   it('no credential at all still falls back to gpt-6-luna', () => {

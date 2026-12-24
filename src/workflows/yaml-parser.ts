@@ -5,7 +5,9 @@
 
 import { AgentFlow, Task, TaskConfig, type WorkflowContext } from './index';
 import { FALLBACK_DEFAULT_MODEL } from '../llm/default-model';
+import * as fs from 'fs';
 import * as path from 'path';
+import { chatInScope, noteStepAgent } from './loop-scope';
 
 export interface YAMLWorkflowDefinition {
   name: string;
@@ -164,9 +166,9 @@ function createStepConfig(
         errors.push(`Step ${name}: agent '${agent}' not found`);
         return null;
       }
-      execute = async (input: any) => {
+      execute = async (input: any, context: WorkflowContext) => {
         if (typeof agentInstance.chat === 'function') {
-          return agentInstance.chat(typeof input === 'string' ? input : JSON.stringify(input));
+          return chatInScope(agentInstance, typeof input === 'string' ? input : JSON.stringify(input), context);
         }
         return agentInstance(input);
       };
@@ -198,7 +200,7 @@ function createStepConfig(
         // Evaluate condition and return input or skip
         if (condition) {
           // Simple condition evaluation
-          const result = evaluateCondition(condition, input, context);
+          const result = evaluateCondition(condition, context);
           return result ? input : null;
         }
         return input;
@@ -215,20 +217,25 @@ function createStepConfig(
     onError,
     maxRetries,
     timeout,
-    condition: condition ? (context) => evaluateCondition(condition, null, context) : undefined
+    condition: condition ? (context) => evaluateCondition(condition, context) : undefined
   };
 }
 
-function evaluateCondition(condition: string, input: any, context: any): boolean {
+function evaluateCondition(condition: string, context: any): boolean {
   // Simple condition evaluation
   // Supports: "result.success", "input.length > 0", etc.
+  // `input` is the workflow's input, as in `If` conditions and the Python SDK.
+  // `result` is the output of the last step that ran; skipped steps do not change it.
   try {
+    const completed = Array.from((context as WorkflowContext).stepResults.values())
+      .filter(step => step.status === 'completed');
+
     // Create a safe evaluation context
     const evalContext = {
-      input,
       context,
-      result: context?.get?.('lastResult'),
-      ...context?.metadata
+      ...context?.metadata,
+      ...(completed.length > 0 && { result: completed[completed.length - 1].output }),
+      input: context?.input
     };
 
     // Simple expression evaluation
@@ -239,6 +246,15 @@ function evaluateCondition(condition: string, input: any, context: any): boolean
     if (condition.includes('!==')) {
       const [left, right] = condition.split('!==').map(s => s.trim());
       return getNestedValue(evalContext, left) !== parseValue(right);
+    }
+    // Check >= and <= first: splitting them on '>' or '<' leaves '= 80' as the right side.
+    if (condition.includes('>=')) {
+      const [left, right] = condition.split('>=').map(s => s.trim());
+      return getNestedValue(evalContext, left) >= parseValue(right);
+    }
+    if (condition.includes('<=')) {
+      const [left, right] = condition.split('<=').map(s => s.trim());
+      return getNestedValue(evalContext, left) <= parseValue(right);
     }
     if (condition.includes('>')) {
       const [left, right] = condition.split('>').map(s => s.trim());
@@ -719,8 +735,6 @@ export class YAMLWorkflowParser {
    * @throws Error when the file does not exist.
    */
   parseFile(filePath: string, extraVars: Record<string, any> | null = null): AgentFlow {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require('fs') as typeof import('fs');
     const resolved = path.resolve(String(filePath));
     if (!fs.existsSync(resolved)) {
       throw new Error(`Workflow file not found: ${filePath}`);
@@ -978,19 +992,21 @@ export class YAMLWorkflowParser {
     const outputVariable: string | undefined = stepData.output_variable ?? undefined;
     const outputFile: string | undefined = stepData.output_file ?? undefined;
 
-    return new Task({
+    const task = new Task({
       name: stepData.name ?? agent.name ?? agentId,
       execute: async (input: any, context: WorkflowContext) => {
         const prompt = action
           ? substituteWorkflowVariables(action, context.metadata, input, context.input)
           : typeof input === 'string' ? input : JSON.stringify(input);
-        return agent.chat(prompt);
+        return chatInScope(agent, prompt, context);
       },
       onError: skipOnFailure ? 'skip' : (maxRetries && maxRetries > 0 ? 'retry' : 'fail'),
       maxRetries,
       execution: retryDelay !== undefined ? { retryDelay } : undefined,
       output: outputVariable || outputFile ? { outputVariable, outputFile } : undefined,
     });
+    noteStepAgent(task, agent);
+    return task;
   }
 
   private requireAgent(agentId: string): AgentLikeStep {
