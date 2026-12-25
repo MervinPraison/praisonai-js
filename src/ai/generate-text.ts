@@ -6,19 +6,10 @@
  */
 
 import type { Message } from './types';
-import { loadOpenAIProvider, requireAISDK } from './load-ai-sdk';
+import { requireAISDK } from './load-ai-sdk';
+import { resolveModel } from './models';
 import { linkAbortSignal } from '../utils/abort-link';
-import { checkModelObject, checkModelRequest } from '../model-harness/guard';
 import { withDevTools } from './devtools';
-import {
-  fromSDKResult,
-  fromSDKStep,
-  fromSDKStream,
-  fromSDKStreamPart,
-  toSDKPrompt,
-  toSDKStepLimit,
-  toSDKTools,
-} from './sdk-compat';
 
 export interface GenerateTextOptions {
   /** Model to use (e.g., 'gpt-6-luna', 'claude-3-sonnet', 'openai/gpt-6-luna') */
@@ -149,54 +140,6 @@ export interface StreamTextResult {
 }
 
 /**
- * Resolve model string to AI SDK model instance
- */
-async function resolveModel(modelString: string) {
-  checkModelRequest(modelString);
-  const sdk = await requireAISDK('aiGenerateText');
-
-  // Parse provider/model format
-  let provider = 'openai';
-  let modelId = modelString;
-  
-  if (modelString.includes('/')) {
-    const parts = modelString.split('/');
-    provider = parts[0].toLowerCase();
-    modelId = parts.slice(1).join('/');
-  } else {
-    // Infer provider from model name
-    if (modelString.startsWith('claude')) {
-      provider = 'anthropic';
-    } else if (modelString.startsWith('gemini')) {
-      provider = 'google';
-    } else if (modelString.startsWith('gpt') || modelString.startsWith('o1') || modelString.startsWith('o3')) {
-      provider = 'openai';
-    }
-  }
-
-  // Load provider
-  let providerModule: any;
-  try {
-    switch (provider) {
-      case 'openai':
-        return (await loadOpenAIProvider())(modelId);
-      case 'anthropic':
-        providerModule = await import('@ai-sdk/anthropic');
-        return providerModule.anthropic(modelId);
-      case 'google':
-        providerModule = await import('@ai-sdk/google');
-        return providerModule.google(modelId);
-      default:
-        // Try OpenAI-compatible
-        return (await loadOpenAIProvider())(modelId);
-    }
-  } catch (error: any) {
-    const { getInstallHint } = await import('../llm/providers/ai-sdk/provider-map');
-    throw new Error(`Failed to load provider '${provider}': ${error.message}. ${getInstallHint(provider)}`);
-  }
-}
-
-/**
  * Generate text using a language model.
  * 
  * @example Simple prompt
@@ -236,12 +179,9 @@ async function resolveModel(modelString: string) {
  */
 export async function generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
   const sdk = await requireAISDK('aiGenerateText');
+  const { fromSDKResult, fromSDKStep, toSDKPrompt, toSDKStepLimit, toSDKTools } = await import('./sdk-compat');
 
-  // Handle both string model names and pre-resolved model objects
-  const model = typeof options.model === 'string' 
-    ? await resolveModel(options.model)
-    : options.model;
-  if (typeof options.model !== 'string') checkModelObject(model);
+  const model = await resolveModel(options.model);
 
   const result = await sdk.generateText({
     model: withDevTools(model, sdk),
@@ -299,12 +239,9 @@ export async function generateText(options: GenerateTextOptions): Promise<Genera
  */
 export async function streamText(options: StreamTextOptions): Promise<StreamTextResult> {
   const sdk = await requireAISDK('aiStreamText');
+  const { fromSDKResult, fromSDKStep, fromSDKStream, fromSDKStreamPart, toSDKPrompt, toSDKStepLimit, toSDKTools } = await import('./sdk-compat');
 
-  // Handle both string model names and pre-resolved model objects
-  const model = typeof options.model === 'string' 
-    ? await resolveModel(options.model)
-    : options.model;
-  if (typeof options.model !== 'string') checkModelObject(model);
+  const model = await resolveModel(options.model);
 
   // Leaving the answer early stops the model, as the caller's own signal does.
   const run = linkAbortSignal(options.abortSignal);

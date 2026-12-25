@@ -53,6 +53,29 @@ export function runScopeOf(options: object | undefined): RunScope | undefined {
   return options && scopes.get(options);
 }
 
+/** One turn of a run that takes several (`autonomous-run.ts`, `planned-run.ts`). It is kept in the conversation. */
+export interface RunStep {
+  /** The run has its plan already: `planning` does not make another. */
+  planned?: boolean;
+  /** Not the final answer: an output schema does not apply to it. */
+  draft?: boolean;
+  /** Receives the tool calls and results of the turn. */
+  toolRounds: any[];
+}
+
+const steps = new WeakMap<object, RunStep>();
+
+/** A copy of `options` that marks a turn as `step`. */
+export function withRunStep<T extends object>(options: T | undefined, step: RunStep): T {
+  const marked = { ...options } as T;
+  steps.set(marked, step);
+  return marked;
+}
+
+export function runStepOf(options: object | undefined): RunStep | undefined {
+  return options && steps.get(options);
+}
+
 /**
  * Run one piece of work on an agent without adding it to the agent's
  * conversation. Anything that is not an `Agent` gets a plain `start()`.
@@ -89,11 +112,15 @@ export interface AsyncStore<T> {
  *
  * It is switched off again when the last `run` settles: before Node 24 one
  * store in use makes every `await` in the process about four times slower.
+ *
+ * @param storage The class itself, from code that runs on Node only and can import it (Node 18).
  */
-export function createAsyncStore<T>(): AsyncStore<T> | null {
+export function createAsyncStore<T>(storage: new () => AsyncStore<T>): AsyncStore<T>;
+export function createAsyncStore<T>(): AsyncStore<T> | null;
+export function createAsyncStore<T>(storage?: new () => any): AsyncStore<T> | null {
   try {
     const proc = (globalThis as { process?: { getBuiltinModule?: (name: string) => any } }).process;
-    const AsyncLocalStorage = proc?.getBuiltinModule?.('async_hooks')?.AsyncLocalStorage;
+    const AsyncLocalStorage = storage ?? proc?.getBuiltinModule?.('async_hooks')?.AsyncLocalStorage;
     return typeof AsyncLocalStorage === 'function' ? releasedWhenIdle<T>(new AsyncLocalStorage()) : null;
   } catch {
     return null;
@@ -152,6 +179,7 @@ export function withTurnSeed<R>(agent: object, seed: number | undefined, fn: () 
 }
 
 export function currentTurnSeed(agent: object): number | undefined {
+  agent = seedOwners.get(agent) ?? agent;
   const current = seeds?.getStore();
   if (seeds) return current?.agent === agent ? current.seed : undefined;
   return fallbackSeeds.get(agent);

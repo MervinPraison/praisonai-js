@@ -557,14 +557,6 @@ describe('db() controls', () => {
     expect(await second.getMessages('s')).toEqual([]);
   });
 
-  it('postgres:// and redis:// still throw, naming what to use instead', () => {
-    expect(() => db('postgres://user:pass@localhost:5432/app')).toThrow(
-      /not yet wired to the DbAdapter contract/,
-    );
-    expect(() => db('postgres://user:pass@localhost:5432/app')).toThrow(/db\("sqlite:\.\/data\.db"\)/);
-    expect(() => db('redis://localhost:6379')).toThrow(/not yet wired to the DbAdapter contract/);
-  });
-
   it('an unusable driver produces a clear error and NEVER a silent memory fallback', async () => {
     const file = path.join(tmpDir, 'never-created.db');
     const adapter = new SqliteDbAdapter({
@@ -599,7 +591,7 @@ describe('db() controls', () => {
       constructor() {
         throw new Error('Could not locate the bindings file. Tried:');
       }
-    }, { virtual: true });
+    });
     const file = tmpFile('missing-native-binding');
     const adapter = new SqliteDbAdapter({ filename: file, driver: 'better-sqlite3' });
 

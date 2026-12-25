@@ -54,7 +54,7 @@ const named = (name: string, execute: (args: any, context?: any) => unknown, mor
 describe('one round of tool calls', () => {
   it.each(PATHS)('takes as long as its slowest tool, and answers in the order of the calls (%s)', async (_, llm) => {
     const { seen, run } = recorder();
-    const agent = agentWith({ llm, tools: [named('slow', ({ n }) => run(n, 100 - 10 * n))] },
+    const agent = agentWith({ llm, tools: [named('slow', ({ n }) => run(n, 200 - 40 * n))] },
       once(...[1, 2, 3, 4].map((n) => ({ name: 'slow', args: { n } }))));
     expect(await agent.chat('go')).toBe('1|2|3|4');
     expect(seen.most).toBe(4);
@@ -125,6 +125,15 @@ describe('one round of tool calls', () => {
     await agent.chat('go');
     expect(seen.most).toBe(most);
     expect(seen.log[0]).toBe(`+${first[0]}`);
+  });
+
+  it('a tool that rejects with a text, or with nothing, is a failed call and not a failed run', async () => {
+    for (const [thrown, told] of [[undefined, 'Error: Unknown error'], [null, 'Error: Unknown error'], ['disk full', 'Error: disk full'], [new Error('no'), 'Error: no']]) {
+      server.setScript([{ tools: [{ name: 'save', args: {} }] }, { text: 'done' }]);
+      const bot = new Agent({ instructions: 'x', llm: 'gpt-4o-mini', apiKey: 'k', baseURL: server.url, verbose: false, tools: [function save() { return Promise.reject(thrown); }] } as any);
+      await expect(bot.chat('q')).resolves.toBe('done');
+      expect(server.requests[server.requests.length - 1].toolMessages.map((m) => m.content)).toEqual([told]);
+    }
   });
 
   it('one failing tool leaves the others alone', async () => {
@@ -320,6 +329,28 @@ describe('repeating one call', () => {
       () => (ran < 12 ? { tools: [{ name: 'poll', args: { id: 1 } }] } : { text: 'ready' }));
     expect(await agent.chat('go')).toBe('ready');
     expect(agent.lastStopReason).toBe('completed');
+  });
+
+  it.each<[string, string, () => unknown, number]>([
+    ['a search that finds nothing', 'search_docs', () => 'no results', 8],
+    ['a call that keeps failing', 'send', () => { throw new Error('offline'); }, 8],
+    ['a write that says ok to each', 'save_row', () => 'ok', 12],
+  ])('with other arguments each time: %s', async (_, name, reply, times) => {
+    let ran = 0;
+    const agent = agentWith({ tools: [named(name, () => { ran++; return reply(); })] },
+      ({ body }, index) => (body.tool_choice === 'none' || index >= 12 ? { text: 'I give up' } : { tools: [{ name, args: { q: index } }] }));
+    expect(await agent.chat('go')).toBe('I give up');
+    expect(ran).toBe(times);
+    expect(agent.lastStopReason).toBe(times === 8 ? 'max_steps' : 'completed');
+    if (times === 8) expect(server.requests.at(-1)!.toolMessages.at(-1).content).toMatch(/called 9 times with the same result\. It was not run again/);
+  });
+
+  it('the order of the arguments makes no difference', async () => {
+    let ran = 0;
+    const agent = agentWith({ tools: [named('poll', () => { ran++; return 'pending'; })] },
+      ({ body }, index) => (body.tool_choice === 'none' ? { text: 'I give up' } : { tools: [{ name: 'poll', args: index % 2 ? '{"a":1,"b":2}' : '{ "b":2, "a":1 }' }] }));
+    expect(await agent.chat('go')).toBe('I give up');
+    expect(ran).toBe(7);
   });
 
   it('counts the calls of a round once they are known to repeat', async () => {

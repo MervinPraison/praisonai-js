@@ -8,6 +8,8 @@
 import type { CreateEmbeddingResponse } from 'openai/resources/embeddings';
 import type { EmbeddingProvider } from '../knowledge/rag';
 import { isAISDKAvailable, getPreferredBackend } from './backend-resolver';
+import { DEFAULT_EMBEDDING_MODELS, goesToOpenAI, oneSpelling, settingsOf, vendorOf } from '../embeddings';
+import { isLocalServerProvider, resolveLocalServer } from './local-server';
 import { buildOpenAIClientOptions, getEnv, resolveOpenAIApiKey } from './openaiClientOptions';
 import { OpenAIFetchClient } from './openai-fetch';
 import { withRetries } from './retry';
@@ -26,12 +28,16 @@ export interface EmbeddingOptions {
    * this layer silently drops.
    */
   dimensions?: number;
-  /** Provider to use (default: openai) */
+  /** Provider to use: openai, google, cohere, mistral, voyage or ollama (default: that of the model) */
   provider?: string;
   /** API key (default: the provider's environment variable) */
   apiKey?: string;
   /** Address of the embedding API (default: the provider's own) */
   baseUrl?: string;
+  /** The same as `baseUrl` */
+  baseURL?: string;
+  /** The same as `baseUrl` */
+  apiBase?: string;
   /** Maximum retries (default: 2) */
   maxRetries?: number;
   /** Abort signal for cancellation */
@@ -40,6 +46,8 @@ export interface EmbeddingOptions {
   headers?: Record<string, string>;
   /** Force specific backend: 'ai-sdk' | 'native' | 'auto' */
   backend?: 'ai-sdk' | 'native' | 'auto';
+  /** Sends the requests (default: the global `fetch`) */
+  fetch?: typeof fetch;
 }
 
 export interface EmbeddingResult {
@@ -47,6 +55,10 @@ export interface EmbeddingResult {
   usage?: {
     tokens: number;
   };
+  /** The model that made it, with its provider where the name alone does not say it. */
+  model?: string;
+  /** What sent the request: the built-in client or the AI SDK. */
+  backend?: 'ai-sdk' | 'native';
 }
 
 export interface EmbeddingBatchResult {
@@ -54,21 +66,24 @@ export interface EmbeddingBatchResult {
   usage?: {
     tokens: number;
   };
+  model?: string;
+  backend?: 'ai-sdk' | 'native';
 }
 
-// Default embedding models per provider
-const DEFAULT_EMBEDDING_MODELS: Record<string, string> = {
-  openai: 'text-embedding-3-small',
-  anthropic: 'voyage-3', // Anthropic uses Voyage for embeddings
-  google: 'gemini-embedding-2',
-  cohere: 'embed-english-v3.0',
+/** Vendors that speak OpenAI's format at their own address, so that no package is needed. */
+const OWN_SERVERS: Record<string, { baseUrl: string; keyName: string }> = {
+  mistral: { baseUrl: 'https://api.mistral.ai/v1', keyName: 'MISTRAL_API_KEY' },
+  voyage: { baseUrl: 'https://api.voyageai.com/v1', keyName: 'VOYAGE_API_KEY' },
 };
 
 /**
  * Get the default embedding model for a provider
  */
-export function getDefaultEmbeddingModel(provider: string = 'openai'): string {
+export function getDefaultEmbeddingModel(provider: string = 'openai', apiKey?: string): string {
   const id = provider.toLowerCase();
+  const own = OWN_SERVERS[id];
+  // Without a key the call goes to a gateway, if anywhere.
+  if (own && !apiKey && !getEnv(own.keyName)) return DEFAULT_EMBEDDING_MODELS.openai;
   return DEFAULT_EMBEDDING_MODELS[AI_SDK_EMBEDDING_PROVIDERS[id] ?? id] || DEFAULT_EMBEDDING_MODELS.openai;
 }
 
@@ -118,6 +133,49 @@ export function resolveEmbeddingModel(options: EmbeddingOptions): string {
 }
 
 /**
+ * Address, key and model for Mistral, Voyage and a local server. Without a key for
+ * them the call stays as it is for a gateway in OPENAI_BASE_URL, which may have the
+ * model, and is refused otherwise: OpenAI has not. So is a provider nobody knows.
+ */
+function forOwnServer(given: EmbeddingOptions): { options: EmbeddingOptions; own: boolean } {
+  const options = oneSpelling(given);
+  const named = options.provider?.toLowerCase();
+  const model = options.model?.replace(/^anthropic\/(?=voyage-)/i, '') ?? (named === 'anthropic' ? DEFAULT_EMBEDDING_MODELS.anthropic : undefined);
+  const prefix = model?.includes('/') ? model.split('/')[0].toLowerCase() : model?.startsWith('voyage-') ? 'voyage' : undefined;
+  const vendor = prefix ?? named ?? vendorOf(options) ?? '';
+  const local = [named, vendor].find((each) => each && isLocalServerProvider(each));
+  if (local && (options.baseUrl || goesToOpenAI())) {
+    const { baseURL, apiKey } = resolveLocalServer(local, { baseURL: options.baseUrl, apiKey: options.apiKey });
+    return { options: { ...options, apiKey, baseUrl: baseURL, backend: 'native' }, own: false };
+  }
+  if (!options.baseUrl && goesToOpenAI()) {
+    const unknown = [prefix, named].find((each) => each && !AI_SDK_EMBEDDING_PROVIDERS[each] && !OWN_SERVERS[each]
+      && !(each === 'anthropic' && vendor === 'voyage'));
+    if (unknown) {
+      throw new Error(
+        `Unknown embedding provider '${unknown}'. Known: openai, google, cohere, mistral, voyage, ollama. ` +
+        `If '${unknown}' is OpenAI-compatible, pass its baseUrl${options.apiKey ? ': its apiKey was not sent' : ''}.`
+      );
+    }
+  }
+  const server: (typeof OWN_SERVERS)[string] | undefined = OWN_SERVERS[vendor];
+  // The name alone would say OpenAI.
+  if (!named && !prefix && vendor === 'google') return { options: { ...options, provider: vendor }, own: false };
+  if (!server || options.baseUrl) return { options, own: false };
+
+  // A key given for another provider is not for this one.
+  const apiKey = (!named || named === vendor ? options.apiKey : undefined) ?? getEnv(server.keyName);
+  if (!apiKey) {
+    if (goesToOpenAI()) {
+      throw new Error(`Embedding model '${model ?? DEFAULT_EMBEDDING_MODELS[vendor]}' needs a key. Set ${server.keyName}, or pass \`apiKey\`.`);
+    }
+    return { options, own: false };
+  }
+  const bare = model?.toLowerCase().startsWith(`${vendor}/`) ? model.slice(vendor.length + 1) : model ?? DEFAULT_EMBEDDING_MODELS[vendor];
+  return { options: { ...options, model: bare, provider: vendor, apiKey, baseUrl: server.baseUrl, backend: 'native' }, own: true };
+}
+
+/**
  * Why the native client may not serve this call, if so. It speaks OpenAI's
  * format and defaults to OpenAI's address and key, so a key or address given
  * for another vendor must not be mixed with those, and another vendor's model
@@ -158,8 +216,9 @@ function usesAISDK(model: string, backend: string): boolean {
  */
 export async function embed(
   text: string,
-  options: EmbeddingOptions = {}
+  given: EmbeddingOptions = {}
 ): Promise<EmbeddingResult> {
+  const { options, own } = forOwnServer(given);
   const modelString = resolveEmbeddingModel(options);
   checkModelRequest(modelString);
   const preferredBackend = options.backend || getPreferredBackend();
@@ -182,7 +241,7 @@ export async function embed(
   
   // Fall back to native OpenAI
   if (refusal) throw refusal;
-  return await embedWithNative(text, modelString, options);
+  return await embedWithNative(text, modelString, options, own);
 }
 
 /**
@@ -190,12 +249,13 @@ export async function embed(
  */
 export async function embedMany(
   texts: string[],
-  options: EmbeddingOptions = {}
+  given: EmbeddingOptions = {}
 ): Promise<EmbeddingBatchResult> {
   if (texts.length === 0) {
     return { embeddings: [] };
   }
   
+  const { options, own } = forOwnServer(given);
   const modelString = resolveEmbeddingModel(options);
   checkModelRequest(modelString);
   const preferredBackend = options.backend || getPreferredBackend();
@@ -218,7 +278,7 @@ export async function embedMany(
   
   // Fall back to native OpenAI
   if (refusal) throw refusal;
-  return await embedManyWithNative(texts, modelString, options);
+  return await embedManyWithNative(texts, modelString, options, own);
 }
 
 /**
@@ -248,6 +308,8 @@ async function embedWithAISDK(
   return {
     embedding: result.embedding,
     usage: result.usage ? { tokens: result.usage.tokens } : undefined,
+    model,
+    backend: 'ai-sdk',
   };
 }
 
@@ -278,6 +340,8 @@ async function embedManyWithAISDK(
   return {
     embeddings: result.embeddings,
     usage: result.usage ? { tokens: result.usage.tokens } : undefined,
+    model,
+    backend: 'ai-sdk',
   };
 }
 
@@ -364,6 +428,7 @@ async function getAISDKEmbeddingModel(
     sdkProvider = await createAISDKProvider(resolved, {
       ...(apiKey ? { apiKey } : {}),
       ...(baseUrl ? { baseURL: baseUrl } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   } catch (error: unknown) {
     // Preserved verbatim: cohere is the one provider praisonai-ts does not
@@ -392,7 +457,7 @@ function createNativeClient(options: EmbeddingOptions, provider: string): OpenAI
   return new OpenAIFetchClient(buildOpenAIClientOptions({
     apiKey: resolveOpenAIApiKey(openAIClientKey(options, provider), options.baseUrl),
     baseURL: options.baseUrl,
-  }));
+  }, { fetch: options.fetch }));
 }
 
 /** Send one embeddings request, and again after a passing failure. */
@@ -400,14 +465,21 @@ function requestEmbeddings(
   client: OpenAIFetchClient,
   model: string,
   input: string | string[],
-  { dimensions, abortSignal: signal, headers, maxRetries }: EmbeddingOptions
+  { dimensions, abortSignal: signal, headers, maxRetries }: EmbeddingOptions,
+  own: boolean
 ): Promise<CreateEmbeddingResponse> {
-  const body = { model, input, encoding_format: 'float', dimensions };
+  // Mistral and Voyage have another name for the size, and Voyage refuses the word `float`.
+  const body = own ? { model, input, output_dimension: dimensions } : { model, input, encoding_format: 'float', dimensions };
   return withRetries(() => client.post('/embeddings', body, { signal, headers }), { maxRetries, signal });
 }
 
-/** OpenAI refuses more in one request. */
+/** OpenAI refuses more in one request; Voyage refuses more than 1,000. */
 const MAX_TEXTS_PER_REQUEST = 2048;
+const MAX_TEXTS_FOR_OWN_SERVER = 1000;
+
+/** Vendors also limit the tokens of one request (OpenAI: 300,000), which only they can count. */
+const isTooManyTokens = (error: any): boolean =>
+  [400, 413, 422].includes(error?.status) && /per request|per submitted batch|more batches/i.test(error.message);
 
 /**
  * Embed using native OpenAI client
@@ -415,14 +487,17 @@ const MAX_TEXTS_PER_REQUEST = 2048;
 async function embedWithNative(
   text: string,
   model: string,
-  options: EmbeddingOptions
+  options: EmbeddingOptions,
+  own: boolean
 ): Promise<EmbeddingResult> {
   const { model: modelId, provider } = parseEmbeddingModel(model);
   
-  const response = await requestEmbeddings(createNativeClient(options, provider), modelId, text, options);
+  const response = await requestEmbeddings(createNativeClient(options, provider), modelId, text, options, own);
   return {
     embedding: response.data[0].embedding,
     usage: response.usage ? { tokens: response.usage.total_tokens } : undefined,
+    model: own ? `${options.provider}/${model}` : model,
+    backend: 'native',
   };
 }
 
@@ -432,7 +507,8 @@ async function embedWithNative(
 async function embedManyWithNative(
   texts: string[],
   model: string,
-  options: EmbeddingOptions
+  options: EmbeddingOptions,
+  own: boolean
 ): Promise<EmbeddingBatchResult> {
   const { model: modelId, provider } = parseEmbeddingModel(model);
   
@@ -440,28 +516,43 @@ async function embedManyWithNative(
   
   const embeddings: number[][] = [];
   let tokens: number | undefined;
-  for (let from = 0; from < texts.length; from += MAX_TEXTS_PER_REQUEST) {
-    const response = await requestEmbeddings(client, modelId, texts.slice(from, from + MAX_TEXTS_PER_REQUEST), options);
+  let most = own ? MAX_TEXTS_FOR_OWN_SERVER : MAX_TEXTS_PER_REQUEST;
+  for (let from = 0; from < texts.length;) {
+    const part = texts.slice(from, from + most);
+    let response: CreateEmbeddingResponse;
+    try {
+      response = await requestEmbeddings(client, modelId, part, options, own);
+    } catch (error) {
+      if (part.length === 1 || !isTooManyTokens(error)) throw error;
+      most = Math.ceil(part.length / 2);
+      continue;
+    }
+    from += part.length;
     // Sort by index to ensure correct order
     embeddings.push(...response.data.sort((a, b) => a.index - b.index).map(d => d.embedding));
     if (response.usage) tokens = (tokens ?? 0) + response.usage.total_tokens;
   }
   
-  return { embeddings, usage: tokens === undefined ? undefined : { tokens } };
+  return {
+    embeddings,
+    usage: tokens === undefined ? undefined : { tokens },
+    model: own ? `${options.provider}/${model}` : model,
+    backend: 'native',
+  };
 }
 
 /**
- * Create an EmbeddingProvider that uses AI SDK
- * Compatible with KnowledgeBase and Memory interfaces
+ * Create an EmbeddingProvider for KnowledgeBase, Memory and Chunking. What the
+ * options do not say comes from `setEmbeddingConfig()`, as for `embed()`.
  */
 export function createEmbeddingProvider(options: EmbeddingOptions = {}): EmbeddingProvider {
   return {
     async embed(text: string): Promise<number[]> {
-      const result = await embed(text, options);
+      const result = await embed(text, settingsOf(options));
       return result.embedding;
     },
     async embedBatch(texts: string[]): Promise<number[][]> {
-      const result = await embedMany(texts, options);
+      const result = await embedMany(texts, settingsOf(options));
       return result.embeddings;
     },
   };

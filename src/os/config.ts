@@ -14,6 +14,7 @@
  * ```
  */
 import { requireBindToken } from '../utils/bind-guard';
+import { setHidden } from '../utils/hidden';
 
 /**
  * Configuration for AgentOS.
@@ -30,31 +31,39 @@ export interface AgentOSConfig {
     /** Port number to listen on (default: 8000) */
     port?: number;
 
-    /** Enable auto-reload for development (default: false) */
+    /** Not supported, and says so when set: run your script with `node --watch` instead. */
     reload?: boolean;
 
-    /** List of allowed CORS origins (default: ["*"]) */
+    /**
+     * Sites whose pages may call the API (default: ["*"]). Without an `apiKey`
+     * the default covers only pages served on this machine; set `["*"]`
+     * yourself to open it to every site.
+     */
     corsOrigins?: string[];
 
     /** API route prefix (default: "/api") */
     apiPrefix?: string;
 
-    /** URL for API documentation (default: "/docs") */
+    /** Page that shows the endpoints (default: "/docs"). Loads Swagger UI from jsDelivr. */
     docsUrl?: string;
 
     /** URL for OpenAPI schema (default: "/openapi.json") */
     openapiUrl?: string;
 
-    /** Enable debug mode (default: false) */
+    /** `true` is short for `logLevel: 'debug'`; a `logLevel` of your own comes first (default: false) */
     debug?: boolean;
 
-    /** Logging level (default: "info") */
+    /**
+     * The least important messages to print (default: "info"): "debug" adds what
+     * the agents do, "warn" and "error" also leave out the lines about the start.
+     * When you set it, it applies to all agents of the process, in place of `LOGLEVEL`.
+     */
     logLevel?: 'debug' | 'info' | 'warn' | 'error';
 
-    /** Number of worker processes (default: 1) */
+    /** Not supported, and says so when above 1: run several processes behind a load balancer instead. */
     workers?: number;
 
-    /** Request timeout in seconds (default: 60) */
+    /** Ends a chat turn that takes longer than this many seconds, when you set it. Without it a turn may take as long as it needs. */
     timeout?: number;
 
     /** Additional metadata for the app */
@@ -104,6 +113,7 @@ export function mergeConfig(userConfig?: AgentOSConfig): Required<Omit<AgentOSCo
     const merged = {
         ...DEFAULT_AGENTOS_CONFIG,
         ...userConfig,
+        logLevel: userConfig?.logLevel ?? (userConfig?.debug ? 'debug' : DEFAULT_AGENTOS_CONFIG.logLevel),
         maxSessions: userConfig?.maxSessions ?? DEFAULT_AGENTOS_CONFIG.maxSessions,
         apiKey,
         metadata: {
@@ -111,6 +121,7 @@ export function mergeConfig(userConfig?: AgentOSConfig): Required<Omit<AgentOSCo
             ...userConfig?.metadata,
         },
     };
+    if (apiKey) setHidden(merged, { apiKey });
 
     requireBindToken(merged.host, merged.apiKey, AGENTOS_BIND);
 

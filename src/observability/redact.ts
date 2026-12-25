@@ -15,7 +15,13 @@ const SENSITIVE_KEY = new RegExp(KEYS);
 // An auth scheme is taken together with its value, so that the secret goes and not the word `Bearer`.
 const KEY_VALUE = new RegExp(`(["']?)(${KEYS})(["']?\\s*[:=]\\s*["']?)(?:(?:Bearer|Basic|Token|Digest)\\s+)?([^"'\\s,}\\]]+)`, 'gi');
 const URL_USER = /([a-z0-9+.-]:\/\/)[^/?#\s]+@/gi;
+/** `?key=`, as Google writes it, and signed links. */
+const URL_KEY = /([?&](?:[\w-]*key|sig|signature)=)[^&\s"'#]+/gi;
 const URL_BOT_TOKEN = /\/bot\d+:[A-Za-z0-9_-]+/g;
+/** Node's words for a header it cannot send, such as a key that was read from a file with its line end. */
+const HEADER_VALUE = /(Headers\.\w+: ")[\s\S]{0,8000}(" is an invalid header value)/g;
+/** `Incorrect API key provided: ...`, and an auth scheme without the name of its header. */
+const NAMED_KEY = /\b(api key(?: provided| supplied| given)?\s*[:=]\s*["']?|(?:Bearer|Basic)\s+(?=[^\s"',]*[\d=]))[^\s"',}\]]{8,}/gi;
 /** A key on its own, as provider errors quote them: OpenAI, Anthropic, Groq, xAI, Google, GitHub, Slack, AWS. */
 const BARE_KEY = /\b(?:sk-|gsk_|xai-|AIza|gh[oprsu]_|github_pat_|xox[abeoprs]-|AKIA)[A-Za-z0-9_-]{12,}/g;
 
@@ -29,15 +35,32 @@ const MAX_OBJECTS = 10_000;
 export function redactText(text: string): string {
   const kept = text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}...[${text.length} chars]` : text;
   return kept
+    .replace(HEADER_VALUE, `$1${REDACTED}$2`)
     .replace(URL_USER, `$1${REDACTED}@`)
     .replace(URL_BOT_TOKEN, `/bot${REDACTED}`)
+    .replace(URL_KEY, `$1${REDACTED}`)
     .replace(KEY_VALUE, `$1$2$3${REDACTED}`)
+    .replace(NAMED_KEY, `$1${REDACTED}`)
     .replace(BARE_KEY, REDACTED);
 }
 
 /** A copy of `value` that is safe to turn into JSON, without the credentials in it. */
 export function redact(value: unknown): unknown {
   return copyOf(value, [], { left: MAX_OBJECTS });
+}
+
+/** What to log in place of `error`: the same, with its text, stack, fields and causes put through {@link redactText}. */
+export function redactError(error: unknown, depth = 0): unknown {
+  if (!(error instanceof Error)) return redact(error);
+  const { name, message, stack, cause, errors } = error as Error & { cause?: unknown; errors?: unknown };
+  const shown = Object.assign(new Error(redactText(String(message))), redact({ ...error }));
+  Object.defineProperty(shown, 'name', { value: name, configurable: true, writable: true });
+  shown.stack = typeof stack === 'string' ? redactText(stack) : undefined;
+  if (depth > MAX_DEPTH) return shown;
+  // Neither is among the fields that a copy takes along.
+  if (cause !== undefined) Object.assign(shown, { cause: redactError(cause, depth + 1) });
+  if (Array.isArray(errors)) Object.assign(shown, { errors: errors.slice(0, 10).map((one) => redactError(one, depth + 1)) });
+  return shown;
 }
 
 function copyOf(value: unknown, inside: object[], objects: { left: number }): unknown {
