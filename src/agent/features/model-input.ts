@@ -7,7 +7,8 @@
  */
 import type { LLMConfig } from '../../llm';
 import type { LLMProvider } from '../../llm/providers/types';
-import { isAISDKModelObject, type AISDKModelObject } from '../../llm/providers/ai-sdk/model-object-types';
+import { isAISDKModelObject, type AISDKModelObject, type ModelObjectSettings } from '../../llm/providers/ai-sdk/model-object-types';
+import { warnUnknownFields } from '../../utils/parity-notice';
 
 /** Accepted by the `llm` and `model` options of an Agent. */
 export type AgentModelInput = string | LLMConfig | LLMProvider | AISDKModelObject;
@@ -20,30 +21,49 @@ export interface ResolvedModelInput {
   ownTemperature?: boolean;
 }
 
-const LLM_CONFIG_KEYS: ReadonlySet<string> = new Set<keyof LLMConfig>([
+const LLM_CONFIG_KEYS: ReadonlyArray<string> = [
   'model', 'temperature', 'maxTokens', 'apiKey', 'baseURL', 'timeout', 'topP', 'n', 'presencePenalty',
   'frequencyPenalty', 'logitBias', 'responseFormat', 'seed', 'logprobs', 'topLogprobs', 'apiVersion',
   'stopPhrases', 'events', 'webSearch', 'webFetch', 'promptCaching', 'claudeMemory', 'failoverManager',
-  'auth', 'maxIter',
-]);
+  'auth', 'maxIter', 'fallbackModels', 'api',
+] satisfies Array<keyof LLMConfig>;
 
 function isModelObject(value: object): value is LLMProvider {
   const candidate = value as Partial<LLMProvider>;
   return typeof candidate.generateText === 'function' && typeof candidate.streamText === 'function';
 }
 
-function isLLMConfig(value: object): value is LLMConfig {
-  const { model } = value as { model?: unknown };
-  if (model !== undefined && model !== null && typeof model !== 'string') return false;
-  const keys = Object.keys(value);
-  return keys.length === 0 ? Object.getPrototypeOf(value) === Object.prototype : keys.some((key) => LLM_CONFIG_KEYS.has(key));
+/** The field of `LLMConfig` that `key` stands for: itself, its Python spelling (`top_p`), or another name of the address. */
+function fieldOf(key: string): string | undefined {
+  const name = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  if (name === 'baseUrl' || name === 'apiBase') return 'baseURL';
+  return LLM_CONFIG_KEYS.includes(name) ? name : undefined;
 }
 
-/** An AI SDK model object as an `LLMProvider`. Its code loads with the first call; `maxTokens` is read for each. */
-function fromAISDKModel(model: AISDKModelObject, maxTokens?: () => number | undefined): LLMProvider {
+const warned = new Set<string>();
+
+/** `value` when it holds settings, under the names of `LLMConfig`. Says which fields nothing reads. */
+function toLLMConfig(option: string, value: object): LLMConfig | undefined {
+  const { model } = value as { model?: unknown };
+  if (model !== undefined && model !== null && typeof model !== 'string') return undefined;
+  const keys = Object.keys(value);
+  const known = keys.filter(fieldOf);
+  if (keys.length === 0 ? Object.getPrototypeOf(value) !== Object.prototype : known.length === 0) return undefined;
+  const settings = value as Record<string, unknown>;
+  const unknown = keys.filter((key) => !fieldOf(key) && settings[key] !== undefined);
+  if (unknown.length > 0 && !warned.has(unknown.join())) {
+    warned.add(unknown.join()); // a server makes an Agent for every request
+    warnUnknownFields(`Agent ${option}`, Object.fromEntries(unknown.map((key) => [key, true])), LLM_CONFIG_KEYS);
+  }
+  if (known.every((key) => key === fieldOf(key))) return value as LLMConfig;
+  return Object.fromEntries(known.map((key) => [fieldOf(key)!, settings[fieldOf(key)!] ?? settings[key]])) as unknown as LLMConfig;
+}
+
+/** An AI SDK model object as an `LLMProvider`. Its code loads with the first call; `settings` is read for each. */
+function fromAISDKModel(model: AISDKModelObject, settings?: ModelObjectSettings): LLMProvider {
   let loading: Promise<LLMProvider> | undefined;
   const load = () => loading ??= import('../../llm/providers/ai-sdk/model-object')
-    .then(({ AISDKModelProvider }) => new AISDKModelProvider(model, maxTokens));
+    .then(({ AISDKModelProvider }) => new AISDKModelProvider(model, settings));
   return {
     providerId: model.provider,
     modelId: model.modelId,
@@ -57,7 +77,7 @@ function fromAISDKModel(model: AISDKModelObject, maxTokens?: () => number | unde
 export function resolveModelInput(
   option: 'llm' | 'model',
   value: unknown,
-  maxTokens?: () => number | undefined
+  settings?: () => ModelObjectSettings
 ): ResolvedModelInput {
   if (value === undefined || value === null || value === '') return {};
   if (typeof value === 'string') return { name: value };
@@ -76,9 +96,10 @@ export function resolveModelInput(
       const id = value.modelId || 'model';
       // `openai.responses` and `google.generative-ai` name the vendor first.
       const vendor = value.provider?.split('.')[0] || 'custom';
-      return { name: id.includes('/') ? id : `${vendor}/${id}`, provider: fromAISDKModel(value, maxTokens), ownTemperature: true };
+      return { name: id.includes('/') ? id : `${vendor}/${id}`, provider: fromAISDKModel(value, settings?.()), ownTemperature: true };
     }
-    if (isLLMConfig(value)) return { name: value.model || undefined, config: value };
+    const config = toLLMConfig(option, value);
+    if (config) return { name: config.model || undefined, config };
   }
   throw new TypeError(
     `Agent ${option}: unsupported value. Pass a model name such as "gpt-6-luna" or "anthropic/claude-sonnet-5-5", ` +

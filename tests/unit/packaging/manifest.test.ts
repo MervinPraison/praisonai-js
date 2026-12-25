@@ -46,10 +46,38 @@ describe('npm install praisonai', () => {
 
   it('declares every other package the source loads as an optional peer', () => {
     const used = new Set(sources.flatMap(({ tree }) => packagesIn(tree)));
-    const declared = new Set([...Object.keys(pkg.dependencies), ...Object.keys(pkg.peerDependencies)]);
+    const optional = Object.keys(pkg.peerDependenciesMeta);
+    const declared = new Set([...Object.keys(pkg.dependencies), ...optional]);
     expect([...used].filter((name) => !declared.has(name))).toEqual([]);
-    expect(Object.keys(pkg.peerDependenciesMeta)).toEqual(Object.keys(pkg.peerDependencies));
-    expect(Object.values(pkg.peerDependenciesMeta)).toEqual(Object.keys(pkg.peerDependencies).map(() => ({ optional: true })));
+    expect(Object.values(pkg.peerDependenciesMeta)).toEqual(optional.map(() => ({ optional: true })));
+    // Without a range. Its own optional peers want an older @opentelemetry/api than
+    // @opentelemetry/sdk-node does, and npm refused to install the two with praisonai.
+    // pnpm and Yarn read the name in peerDependenciesMeta as "any version".
+    const withoutRange = ['bedrock-agentcore'];
+    expect(optional.filter((name) => !withoutRange.includes(name))).toEqual(Object.keys(pkg.peerDependencies));
+
+    // Vite ends the build of a web app at a missing package that peerDependencies does not
+    // name, unless `browser` leaves it out. That wants the whole name of each import.
+    const imports = new Set(sources.flatMap(({ tree }) => [...tree.text.matchAll(/\bimport\('([^'.][^']*)'\)/g)].map(([, name]) => name)));
+    const unnamed = [...imports].filter((name) => withoutRange.some((one) => name === one || name.startsWith(`${one}/`)));
+    expect(unnamed.length).toBeGreaterThanOrEqual(withoutRange.length);
+    expect(unnamed.filter((name) => pkg.browser[name] !== false)).toEqual([]);
+  });
+
+  it('can be added to an app that has an older database client for itself', () => {
+    // npm refuses to install or upgrade praisonai (ERESOLVE) when the app's version is out of the range.
+    const names = ['@a2ui/agent', '@a2ui/web_core', '@vercel/sandbox', 'e2b', 'modal', 'mongodb', 'mysql2', 'pg', 'redis'];
+    expect(names.filter((name) => pkg.peerDependencies[name] !== '*')).toEqual([]);
+  });
+
+  it('has the links that the npm page shows', () => {
+    expect(pkg.repository).toEqual({ type: 'git', url: 'git+https://github.com/MervinPraison/PraisonAI.git', directory: 'src/praisonai-ts' });
+    expect(pkg.homepage).toMatch(/^https:/);
+    expect(pkg.bugs.url).toMatch(/^https:/);
+    // A relative link in the README leads nowhere there.
+    const links = [...fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').matchAll(/\]\(([^)\s]+)\)/g)].map(([, link]) => link);
+    expect(links.length).toBeGreaterThan(3);
+    expect(links.filter((link) => !/^(https:|#)/.test(link))).toEqual([]);
   });
 
   it('names the AI SDK majors that were tested, not "anything newer"', () => {
@@ -65,6 +93,29 @@ describe('bundlers', () => {
     'agent/types.ts': 'hands its own Task class over; without the class there is nothing to hand over',
     'compute/index.ts': 'registers places that agent/features/placement.ts knows by name already',
   };
+
+  it('cannot read the name of a package that is not declared', () => {
+    // Rolldown puts a constant in place of its name: `const name = 'pkg'; import(name)` is `import('pkg')`
+    // to Vite, whose dev server then answers the whole file with an error.
+    const readable = sources.flatMap(({ name, tree }) => {
+      const constants = new Map<string, string>();
+      const found: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) {
+          constants.set(node.name.text, node.initializer.text);
+        }
+        if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          const constant = constants.get(node.arguments[0].getText(tree));
+          const packageName = constant?.split('/').slice(0, constant.startsWith('@') ? 2 : 1).join('/');
+          if (packageName && !(packageName in pkg.peerDependencies) && !(packageName in pkg.dependencies)) found.push(`${name}: ${constant}`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
+      return found;
+    });
+    expect(readable).toEqual([]);
+  });
 
   it('may drop unused files, because no file changes another one when it loads', () => {
     expect([pkg.sideEffects, esmManifest(pkg).sideEffects]).toEqual([false, false]);

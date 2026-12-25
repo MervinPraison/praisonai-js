@@ -5,6 +5,7 @@
  * Compatible with AI SDK v6's UIMessage format for seamless integration.
  */
 
+import { redactError, redactText } from '../observability/redact';
 import { randomUUID } from '../utils/uuid';
 
 // ============================================================================
@@ -434,7 +435,7 @@ export interface UIMessageStreamOptions {
 
 /** What the stream helpers below take. */
 export type UIMessageStreamSource =
-  /** `agent.stream()`, `agent.streamEvents()`, `team.streamEvents()`, or chunks already in the `useChat` format. */
+  /** `agent.stream()`, `agent.streamEvents()`, `team.streamEvents()`, `flow.streamEvents()`, or chunks already in the `useChat` format. */
   | AsyncIterable<any>
   /** The result of `streamText()`. */
   | StreamTextLike;
@@ -458,7 +459,7 @@ export interface UIMessageStreamErrorOptions {
 
 function defaultErrorText(error: unknown): string {
   const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
-  if (code !== 'CANCELLED' && name !== 'AbortError') console.error('Chat stream error:', error);
+  if (code !== 'CANCELLED' && name !== 'AbortError') console.error('Chat stream error:', redactError(error));
   return 'An error occurred.';
 }
 
@@ -481,8 +482,8 @@ class UIMessageChunks {
   /** The chunks for one piece of the source. Anything that is not from an agent passes unchanged. */
   next(piece: any): object[] {
     const event = typeof piece === 'string' ? { type: 'text', delta: piece } : piece;
-    // From a team: what each task writes is not the answer. That comes with `finish`.
-    if (typeof event?.taskId === 'number' && !/^tool_/.test(event.type)) return this.begin();
+    // From a team or a flow: what each task or step writes is not the answer. That comes with `finish`.
+    if ((typeof event?.taskId === 'number' || typeof event?.stepId === 'number') && !/^tool_/.test(event.type)) return this.begin();
     switch (event?.type) {
       case 'text':
         if (typeof event.delta !== 'string') break;
@@ -504,7 +505,7 @@ class UIMessageChunks {
         this.toolsDone = true;
         return [event.ok
           ? { type: 'tool-output-available', toolCallId: event.callId, output: event.output }
-          : { type: 'tool-output-error', toolCallId: event.callId, errorText: event.output }];
+          : { type: 'tool-output-error', toolCallId: event.callId, errorText: redactText(String(event.output)) }];
       case 'finish': {
         if (typeof event.text !== 'string') break;
         // A team that stopped before it had an answer.
@@ -697,7 +698,7 @@ export function pipeUIMessageStreamToResponse(
       response.end();
     } catch (error) {
       if (gone) return;
-      response.write(`data: ${JSON.stringify({ error: String(error) })}\n\n`);
+      response.write(`data: ${JSON.stringify({ error: redactText(String(error)) })}\n\n`);
       response.end();
     }
   })();

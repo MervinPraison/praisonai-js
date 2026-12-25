@@ -64,7 +64,7 @@ export interface AISDKBackendConfig {
   attribution?: AttributionContext;
   /** Telemetry settings */
   telemetry?: AISDKTelemetrySettings;
-  /** Request timeout in milliseconds (default: 60000) */
+  /** Request timeout in milliseconds, for the whole answer (default: 600000, ten minutes) */
   timeout?: number;
   /** Number of retries for retryable errors (default: 2) */
   maxRetries?: number;
@@ -189,7 +189,7 @@ export interface AISDKToolResult {
  * Safe defaults for AI SDK backend
  */
 export const SAFE_DEFAULTS = {
-  timeout: 60000,           // 60s request timeout
+  timeout: 600_000,         // As OpenAI: a long answer or much reasoning takes minutes
   maxRetries: 2,            // Retry on transient failures
   maxOutputTokens: 4096,    // Prevent runaway generation
   redactLogs: true,         // Never log API keys
@@ -264,7 +264,7 @@ export const AISDK_PROVIDERS: Record<string, ProviderInfo> = {
   openai: { package: '@ai-sdk/openai', envKey: 'OPENAI_API_KEY', modalities: MULTIMODAL, description: 'OpenAI GPT models' },
   anthropic: { package: '@ai-sdk/anthropic', envKey: 'ANTHROPIC_API_KEY', modalities: { ...CHAT_ONLY, image: true }, description: 'Anthropic Claude models' },
   google: { package: '@ai-sdk/google', envKey: 'GOOGLE_API_KEY', modalities: MULTIMODAL, description: 'Google Generative AI (Gemini)' },
-  'google-vertex': { package: '@ai-sdk/google-vertex', envKey: 'GOOGLE_APPLICATION_CREDENTIALS', modalities: MULTIMODAL, description: 'Google Vertex AI' },
+  'google-vertex': { package: '@ai-sdk/google-vertex', envKey: 'GOOGLE_VERTEX_API_KEY', modalities: MULTIMODAL, description: 'Google Vertex AI' },
   azure: { package: '@ai-sdk/azure', envKey: 'AZURE_API_KEY', modalities: MULTIMODAL, description: 'Azure OpenAI Service' },
   'amazon-bedrock': { package: '@ai-sdk/amazon-bedrock', envKey: 'AWS_ACCESS_KEY_ID', modalities: CHAT_EMBED, description: 'Amazon Bedrock' },
   

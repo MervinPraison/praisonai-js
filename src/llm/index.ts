@@ -19,13 +19,15 @@
  *   named provider.
  */
 
+import { notYetHonoured } from '../utils/parity-notice';
 import type OpenAI from 'openai';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { buildOpenAIClientOptions, resolveOpenAIApiKey } from './openaiClientOptions';
 import { openaiSamplingParams, openaiTokenLimitParam } from './openai-service';
+import { refusesN } from './openai-settings';
 import { checkModelRequest } from '../model-harness/guard';
-import { untilFinished } from './answer-outcome';
-import { OpenAIFetchClient, type ChatClient } from './openai-fetch';
+import { spokenText, untilFinished } from './answer-outcome';
+import { OpenAIFetchClient, type ChatClient, type OpenAIApi } from './openai-fetch';
 import { createChat } from './chat-request';
 import { FunctionTool, type ToolConfig, type ToolContext } from '../tools/decorator';
 import { timerDelay } from '../utils/timers';
@@ -246,6 +248,13 @@ export interface LLMConfig {
   maxTokens?: number;
   apiKey?: string;
   baseURL?: string;
+  /**
+   * `'responses'` sends OpenAI's requests to its Responses API, where GPT-6 Sol
+   * and Luna can reason while they use tools; `'chat'` keeps to Chat Completions.
+   * Unset: Chat Completions, except for the models that take tools only through
+   * the Responses API (GPT-6 Astra, and GPT-6.1 and later) on OpenAI's own server.
+   */
+  api?: OpenAIApi;
   /** Python parity: timeout (Optional[int], default None). Seconds; applied to the client and every request. */
   timeout?: number;
   /** Python parity: top_p (Optional[float], default None). Sent as `top_p`. */
@@ -312,9 +321,17 @@ export interface LLMConfig {
    */
   failoverManager?: LLMFailoverManager;
   /**
+   * Python parity: fallback_models (Optional[List[str]], default None). Models an
+   * Agent asks in turn when `model` is overloaded, out of reach or gone, after
+   * the usual retries. Each turn starts with `model` again. A model of another
+   * provider takes its key from the environment.
+   */
+  fallbackModels?: string[];
+  /**
    * Python parity: auth (Optional[str], default None). Credentials resolved
    * through {@link resolveAuth}: `{ apiKey, baseURL, headers }`, a function
    * returning that, or a name registered with {@link registerAuthProvider}.
+   * `OPENAI_API_KEY` is never used in place of an `apiKey` that it leaves out.
    */
   auth?: LLMAuthSource;
   /** Python parity: max_iter (Optional[int], default None -> 20). Tool-calling loop budget for {@link BaseLLM.generateWithTools}. */
@@ -429,6 +446,7 @@ export class BaseLLM implements LLM {
     });
     this.listeners = [...(this.config.events ?? [])];
     this.validateAnthropicOnlyOptions(config);
+    if (config.fallbackModels?.length) notYetHonoured('LLM', 'fallbackModels', 'Only an Agent changes to another model.');
   }
 
   /**
@@ -518,15 +536,19 @@ export class BaseLLM implements LLM {
     const apiKey = profile?.apiKey ?? this.resolvedAuth?.apiKey ?? this.config.apiKey;
     const baseURL = profile?.baseURL || this.resolvedAuth?.baseURL || this.config.baseURL;
     const options: Record<string, unknown> = {
-      apiKey: resolveOpenAIApiKey(apiKey, baseURL || undefined),
+      // `auth` says who pays, so OPENAI_API_KEY never takes the place of a key it does not give.
+      apiKey: this.config.auth === undefined ? resolveOpenAIApiKey(apiKey, baseURL || undefined) : apiKey ?? 'not-needed',
     };
     if (baseURL) options.baseURL = baseURL;
+    if (this.config.api) options.api = this.config.api;
     if (this.config.timeout !== undefined) options.timeout = this.config.timeout * 1000;
     if (this.config.apiVersion !== undefined) {
       options.defaultQuery = { 'api-version': this.config.apiVersion };
     }
     const headers: Record<string, string> = {};
-    if (this.resolvedAuth) {
+    // A profile with a server and a key of its own gets nothing from `auth`.
+    const home = this.resolvedAuth?.baseURL || this.config.baseURL;
+    if (this.resolvedAuth && !(profile?.apiKey && profile.baseURL && profile.baseURL !== home)) {
       Object.assign(headers, this.resolvedAuth.headers ?? {});
     }
     if (profile) {
@@ -549,7 +571,11 @@ export class BaseLLM implements LLM {
   /** Resolve `config.auth` once (Python caches subscription credentials too). */
   private async ensureAuth(): Promise<void> {
     if (this.config.auth === undefined || this.resolvedAuth) return;
-    this.resolvedAuth = await resolveAuth(this.config.auth);
+    const auth = await resolveAuth(this.config.auth);
+    if (!auth.apiKey && !auth.baseURL && !auth.headers && !this.config.apiKey) {
+      throw new Error('LLM option "auth" gave no apiKey, headers or baseURL. The request was not sent: OPENAI_API_KEY does not take their place.');
+    }
+    this.resolvedAuth = auth;
   }
 
   /**
@@ -561,7 +587,10 @@ export class BaseLLM implements LLM {
     await this.ensureAuth();
     if (this.client) return this.client;
     const { default: Client } = await import('openai');
-    return (this.client ??= new Client(this.buildClientOptions() as ConstructorParameters<typeof OpenAI>[0]));
+    if (this.client) return this.client;
+    this.client = new Client(this.buildClientOptions() as ConstructorParameters<typeof OpenAI>[0]);
+    if (this.config.api) (this.client as ChatClient).api = this.config.api;
+    return this.client;
   }
 
   /** The client that sends chat requests, kept for each failover profile. */
@@ -722,7 +751,7 @@ export class BaseLLM implements LLM {
     const lunaSampling = openaiSamplingParams(
       model,
       typeof out.temperature === 'number' ? out.temperature : 0.7,
-      hasTools,
+      hasTools && this.config.api !== 'responses',
       hasExplicitSampling,
       this.config.baseURL
     );
@@ -733,6 +762,8 @@ export class BaseLLM implements LLM {
       delete out.presence_penalty;
       delete out.frequency_penalty;
       delete out.logit_bias;
+      delete out.stop;
+      if (refusesN(model)) delete out.n;
       if ((lunaSampling.reasoning_effort as string | undefined) !== 'none') {
         delete out.temperature;
         delete out.top_p;
@@ -935,7 +966,7 @@ export class BaseLLM implements LLM {
       throw new Error('No response from LLM');
     }
     const response: LLMResponse = {
-      text: message.content ?? '',
+      text: spokenText(message),
       metadata: {
         model: completion.model ?? this.config.model,
         finishReason: choice.finish_reason,
@@ -971,10 +1002,10 @@ export class BaseLLM implements LLM {
     const stream: any = await this.completion(body, options?.signal);
     const chunks = untilFinished(stream as AsyncIterable<any>, (chunk) => {
       const choice = chunk?.choices?.[0];
-      return { text: choice?.delta?.content, finished: choice?.finish_reason };
+      return { text: spokenText(choice?.delta), finished: choice?.finish_reason };
     }, options?.signal);
     for await (const chunk of chunks) {
-      const token = chunk?.choices?.[0]?.delta?.content;
+      const token = spokenText(chunk?.choices?.[0]?.delta);
       if (token) yield token;
     }
   }

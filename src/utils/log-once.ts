@@ -3,8 +3,9 @@ import { Logger } from './logger';
 const logged = new WeakSet<object>();
 
 /** Never log `reason`, nor an error it caused: the abort it stands for is expected. */
-export function expectAbort(reason: object): void {
-  logged.add(reason);
+export function expectAbort(reason: unknown): void {
+  // A caller may abort with a text, and an old AbortController has no reason at all.
+  if (typeof reason === 'object' && reason !== null) logged.add(reason);
 }
 
 /**
@@ -17,6 +18,11 @@ export async function logErrorOnce(message: string, error: unknown, signal?: Abo
     if (logged.has(error) || (typeof cause === 'object' && cause !== null && logged.has(cause))) return;
     logged.add(error);
   }
-  if (signal?.aborted) return Logger.info('The request was cancelled.');
-  await Logger.error(`${message}: ${error instanceof Error ? error.message : String(error)}`, error);
+  if (signal?.aborted) {
+    const { code, message: limit } = (signal.reason ?? {}) as { code?: unknown; message?: string };
+    return Logger.info(code === 'TIME_LIMIT' ? limit! : 'The request was cancelled.');
+  }
+  // Providers repeat a wrong key in their answer, and logs are read by more people than have the key.
+  const { redactError, redactText } = await import('../observability/redact');
+  await Logger.error(`${message}: ${redactText(error instanceof Error ? error.message : String(error))}`, redactError(error));
 }

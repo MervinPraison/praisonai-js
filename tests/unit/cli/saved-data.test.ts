@@ -49,6 +49,13 @@ describe.each([['the PraisonAI folder', []], ['--db', ['--db', 'sqlite:./data.db
     expect(JSON.stringify(await json('memory', 'list', '--user-id', 'ann', ...db))).toContain('someone else');
   });
 
+  it('knowledge, from a Word file, and not from a file that is missing', async () => {
+    await json('knowledge', 'add', path.join(__dirname, '../../fixtures/knowledge/handbook.docx'), ...db);
+    expect(JSON.stringify(await json('knowledge', 'search', 'refunds', ...db))).toContain('14 working days');
+    await fails(['knowledge', 'add', 'missing.pdf', ...db], /File not found: missing\.pdf/);
+    await fails(['knowledge', 'add', 'http://127.0.0.1:1/', ...db], /URL blocked/);
+  });
+
   it('knowledge, from text and from a file', async () => {
     fs.writeFileSync('notes.txt', 'whales are mammals');
     await json('knowledge', 'add', 'cats purr', ...db);
@@ -81,6 +88,8 @@ describe.each([['the PraisonAI folder', []], ['--db', ['--db', 'sqlite:./data.db
 
   it('session', async () => {
     await json('session', 'create', 's1', ...db);
+    expect((await runCli('session', 'create', 's2')).out).toMatch(/--session s2$/m);
+    if (db.length) expect((await runCli('session', 'create', 's2', ...db)).out).toMatch(/--session s2 --db sqlite:.*data\.db$/m);
     await json('memory', 'add', 'not a session', ...db);
     expect(JSON.stringify(await json('session', 'list', ...db))).toContain('s1');
     expect(JSON.stringify(await json('session', 'list', ...db))).not.toContain('cli-memory');
@@ -102,6 +111,22 @@ it('keeps entries that several commands add at the same time', async () => {
 
 it('refuses a database that ends with the command', async () => {
   await fails(['memory', 'add', 'x', '--db', 'memory:'], /lost when this command ends/);
+});
+
+it('graph-rag keeps a graph and follows its relations', async () => {
+  await json('graph-rag', 'add', 'ts', 'TypeScript adds types');
+  await json('graph-rag', 'add', 'js', 'A language for the web');
+  await json('graph-rag', 'add', 'tea', 'Tea is a drink');
+  await json('graph-rag', 'relate', 'ts', 'extends', 'js');
+  const { data } = await json('graph-rag', 'search', 'typescript');
+  expect(data.results.map((hit: any) => [hit.id, hit.content])).toEqual([
+    ['ts', 'TypeScript adds types\nts extends js'], ['js', 'A language for the web'],
+  ]);
+  expect((await json('graph-rag', 'search', 'coffee')).data.results).toEqual([]);
+  expect((await json('graph-rag', 'list')).data).toMatchObject({ nodes: { length: 3 }, edges: [{ source: 'ts', type: 'extends', target: 'js' }] });
+  expect((await runCli('graph-rag', 'list')).out).toContain('ts extends js');
+  await fails(['graph-rag', 'relate', 'ts', 'likes', 'nobody'], /no document "nobody"/);
+  await fails(['graph-rag', 'add', 'only-id'], /graph-rag add <id> <text>/);
 });
 
 describe('saved lists of the CLI', () => {
@@ -175,8 +200,8 @@ describe('saved lists of the CLI', () => {
     expect(JSON.stringify(await json('planning', 'list'))).toContain('my plan');
     await json('planning', 'todo', 'add', 'buy milk');
     expect(JSON.stringify(await json('planning', 'todo', 'list'))).toContain('buy milk');
-    await json('cost', 'add', 'gpt-4o', '--input', '100', '--output-tokens', '5');
-    expect((await json('cost', 'summary')).stats.requestCount).toBe(1);
+    await json('cost', 'add', 'gpt-4o', '100', '5');
+    expect((await json('cost', 'summary')).stats).toMatchObject({ requestCount: 1, totalTokens: 105 });
     await json('cost', 'reset');
     expect((await json('cost', 'summary')).stats.requestCount).toBe(0);
     await json('autonomy', 'set', 'full_auto');
@@ -200,7 +225,7 @@ describe('saved lists of the CLI', () => {
 });
 
 it.each([
-  [['telemetry', 'disable'], /PRAISONAI_|DO_NOT_TRACK/],
+  [['telemetry', 'enable'], /PRAISONAI_TELEMETRY_ENABLED=true/],
   [['approval', 'cancel', 'nosuch'], /not found|no pending/i],
   [['approval', 'auto-approve', 'shell'], /./],
   [['jobs', 'retry', 'nosuch'], /only a failed job/i],
@@ -236,6 +261,42 @@ describe('with a model', () => {
     expect(JSON.stringify(await json('tools', 'list'))).toContain('lookup');
     expect((await json('run', 'go', '--tools', 'lookup')).data.result).toBe('done');
     expect(server.requests[1].toolMessages[0].content).toContain('found x');
+  });
+
+  it.each([
+    ['tool.js', 'module.exports = function lookup(q, times = 1) { calls++; return `${q} ${times} ${calls}`; };', 'lookup'],
+    ['tool.js', 'exports.lookup = async (q, times = 1) => { calls++; return `${q} ${times} ${calls}`; };', 'lookup'],
+    ['tool.js', 'module.exports = async function lookup(q, times = 1) { calls++; // execute the query, (once)\n return `${q} ${times} ${calls}`; };', 'lookup'],
+    ['look-up.js', 'module.exports = (q, times = 1) => { calls++; return `${q} ${times} ${calls}`; };', 'look_up'],
+  ])('a file that exports a plain function is a tool, and runs only when asked (%s: %s)', async (file, code, name) => {
+    fs.writeFileSync(file, `let calls = 0;\n${code}`);
+    await start([{ tools: [{ name, args: { q: 7 } }] }, { text: 'done' }]);
+    expect((await json('run', 'go', '--tools', `./${file}`)).data.result).toBe('done');
+    expect(server.requests[0].body.tools[0].function).toMatchObject({ name, parameters: { required: ['q'] } });
+    expect(server.requests[1].toolMessages[0].content).toBe('7 1 1');
+  });
+
+  it('a file may export a function that makes the tool', async () => {
+    fs.writeFileSync('tool.js', "module.exports = (config = {}) => ({ name: 'made', description: 'd', execute: async () => 'x' });");
+    expect((await json('tools', 'add', './tool.js')).data.tool.name).toBe('made');
+    fs.writeFileSync('new.js', "class Made { name = 'made2'; async execute() { return 'x'; } }\nmodule.exports = () => new Made();");
+    expect((await json('tools', 'add', './new.js')).data.tool.name).toBe('made2');
+    // Whether this one does something or makes a tool shows only when it runs.
+    fs.writeFileSync('unclear.js', "const make = () => ({ name: 'made3', execute: async () => 'x' });\nmodule.exports = () => make();");
+    await start([{ tools: [{ name: 'unclear', args: {} }] }, { text: 'done' }]);
+    await json('run', 'go', '--tools', './unclear.js');
+    expect(server.requests[1].toolMessages[0].content).toContain('Export the tool itself');
+    // The tool is made elsewhere, so the function shows it by a name only.
+    fs.writeFileSync('lib.js', "class WeatherTool { name = 'weather'; execute() { return 'sun'; } }\nmodule.exports = { WeatherTool, createWeatherTool: () => new WeatherTool(), other: () => new WeatherTool() };");
+    for (const [i, made] of ["require('./lib').createWeatherTool", "() => require('./lib').createWeatherTool()", "() => { const { WeatherTool } = require('./lib'); return new WeatherTool(); }"].entries()) {
+      fs.writeFileSync(`made${i}.js`, `module.exports = ${made};`);
+      expect((await json('tools', 'add', `./made${i}.js`)).data.tool.name).toBe('weather');
+    }
+    fs.writeFileSync('hidden.js', "module.exports = () => require('./lib').other();");
+    await json('tools', 'add', './hidden.js');
+    await fails(['tools', 'test', 'hidden', '--live'], /returns a tool, not a result/);
+    fs.writeFileSync('bad.js', 'module.exports = { a: 1 };');
+    await fails(['tools', 'add', './bad.js'], /export a function, or an object with name and execute/);
   });
 
   it('context chat sends the saved context and adds the answer', async () => {
