@@ -9,7 +9,7 @@
 
 import type { Span, Tracer } from '../../ai/telemetry';
 import type { TraceTarget } from '../tracer';
-import type { ProviderMetadata, SpanContext, SpanKind } from '../types';
+import type { AttributionContext, ProviderMetadata, SpanContext, SpanKind } from '../types';
 
 type Primitive = string | number | boolean;
 
@@ -25,13 +25,24 @@ const OPERATION: Partial<Record<SpanKind, string>> = {
   agent: 'invoke_agent', llm: 'chat', tool: 'execute_tool', workflow: 'invoke_workflow',
 };
 
+/** As JSON, or as text for what JSON cannot hold, such as a bigint or an object that contains itself. */
+function asText(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'bigint') return String(value);
+  try {
+    // A bigint inside a list of messages must not cost the whole list.
+    return JSON.stringify(value, (_, part) => (typeof part === 'bigint' ? String(part) : part)) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 /** Attributes may only be text, numbers and booleans. */
 function flat(attributes: Record<string, unknown>): Record<string, Primitive> {
   const result: Record<string, Primitive> = {};
   for (const [key, value] of Object.entries(attributes)) {
     if (value === undefined || value === null) continue;
     const name = key === 'agentName' ? 'gen_ai.agent.name' : `praisonai.${key}`;
-    result[name] = ['string', 'number', 'boolean'].includes(typeof value) ? (value as Primitive) : JSON.stringify(value);
+    result[name] = ['string', 'number', 'boolean'].includes(typeof value) ? (value as Primitive) : asText(value);
   }
   return result;
 }
@@ -43,6 +54,8 @@ function modelAttributes(metadata: ProviderMetadata): Record<string, Primitive> 
     'gen_ai.usage.input_tokens': metadata.promptTokens,
     'gen_ai.usage.output_tokens': metadata.completionTokens,
     'praisonai.finishReason': metadata.finishReason,
+    'praisonai.latencyMs': metadata.latencyMs,
+    'praisonai.retryCount': metadata.retryCount,
   };
   return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined)) as Record<string, Primitive>;
 }
@@ -51,12 +64,10 @@ const OPENINFERENCE_KIND: Partial<Record<SpanKind, string>> = {
   agent: 'AGENT', llm: 'LLM', tool: 'TOOL', embedding: 'EMBEDDING', retrieval: 'RETRIEVER',
 };
 
-const asText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
-
 /** Chat messages in the shape of OpenTelemetry's `gen_ai.input.messages`. */
 function genAiMessages(value: unknown, role: string): string {
   const messages = Array.isArray(value) ? value : [value];
-  return JSON.stringify(messages.map((message: any) => {
+  return asText(messages.map((message: any) => {
     if (message === null || typeof message !== 'object') return { role, parts: [{ type: 'text', content: String(message) }] };
     const parts: unknown[] = [];
     if (message.role === 'tool') {
@@ -101,15 +112,23 @@ function vendorModelAttributes({ model, promptTokens, completionTokens, totalTok
   };
 }
 
+/** The attribute names of one vendor, for what the shared names do not tell it. */
+export interface OwnNames {
+  /** What a span starts with. An `event` is a span that takes no time. */
+  span(kind: SpanKind | 'event', traceName: string, metadata?: Record<string, unknown>, attribution?: AttributionContext): Record<string, Primitive>;
+  values(values?: Record<string, unknown>): Record<string, Primitive>;
+  level(level: 'WARNING' | 'ERROR', message?: string): Record<string, Primitive>;
+}
+
 /** The first span of a trace has the caller's active span as its parent, so runs join the trace of a request. */
 export function openTelemetryTarget(
   tracer: Tracer,
   api: OtelApi | undefined,
   /** Also use the attribute names that trace vendors read. */
-  { forVendors = false } = {},
+  { forVendors = false, names }: { forVendors?: boolean; names?: OwnNames } = {},
 ): TraceTarget {
   return {
-    startTrace(_name, metadata, attribution) {
+    startTrace(traceName, metadata, attribution) {
       const trace = {};
       const spans = new Map<string, Span>();
       let count = 0;
@@ -127,6 +146,7 @@ export function openTelemetryTarget(
             ...(!parent && attribution?.sessionId ? { 'gen_ai.conversation.id': attribution.sessionId } : {}),
             ...(forVendors && !parent && attribution?.sessionId ? { 'session.id': attribution.sessionId } : {}),
             ...(forVendors && !parent && attribution?.userId ? { 'user.id': attribution.userId } : {}),
+            ...names?.span(kind, traceName, metadata, attribution),
           };
           const start = tracer.startSpan as (...args: unknown[]) => Span;
           const spanKind = kind === 'llm' ? 'CLIENT' : 'INTERNAL';
@@ -139,20 +159,35 @@ export function openTelemetryTarget(
           return {
             spanId,
             traceId: '',
-            addEvent: (event, values) => { span.addEvent(event, values && flat(values)); },
+            addEvent: (event, values) => {
+              if (!names) return void span.addEvent(event, values && flat(values));
+              const about = { ...names.span('event', traceName, metadata, attribution), ...names.values(values) };
+              start.call(tracer, event, { attributes: about, kind: 'internal', parent: span, trace }).end();
+            },
             setAttributes: ({ input, output, ...values }) => {
-              span.setAttributes(forVendors ? { ...flat(values), ...contentAttributes(kind, input, output) } : flat({ ...values, input, output }));
+              span.setAttributes(forVendors
+                ? { ...flat(values), ...names?.values(values), ...contentAttributes(kind, input, output) }
+                : flat({ ...values, input, output }));
             },
             setProviderMetadata: (values) => {
-              span.setAttributes({ ...modelAttributes(values), ...(forVendors ? vendorModelAttributes(values) : {}) });
+              span.setAttributes({
+                ...modelAttributes(values),
+                ...(forVendors ? vendorModelAttributes(values) : {}),
+                ...names?.values({ latencyMs: values.latencyMs, retryCount: values.retryCount }),
+              });
             },
-            recordError: (thrown) => { error = thrown; span.recordException(thrown); },
+            recordError: (thrown) => {
+              error = thrown;
+              span.recordException(thrown);
+              if (names) span.setAttributes(names.level('ERROR', thrown.message));
+            },
             end: (status) => {
               if (error) span.setAttribute('error.type', error.name);
               if (status === 'failed') {
                 span.setStatus({ code: api?.SpanStatusCode.ERROR ?? 'error', message: error?.message } as any);
+                if (!error && names) span.setAttributes(names.level('ERROR'));
               } else if (status === 'cancelled') {
-                span.setAttribute('praisonai.cancelled', true);
+                span.setAttributes({ 'praisonai.cancelled': true, ...names?.level('WARNING') });
               }
               span.end();
             },

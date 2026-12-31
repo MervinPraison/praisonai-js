@@ -2,6 +2,54 @@
 
 What changed in each release of the `praisonai` npm package.
 
+## 1.16.0 (December 2026)
+
+- Task board: a task that an agent creates while a server runs it (AgentOS, the gateway, a bot, A2A, AG-UI,
+  the MCP server, `createRouteHandler()`) is recorded as made for others, as in Python. `madeForOthers()`
+  no longer answers `true` for every task with Node's built-in SQLite.
+- A tool can return a picture, as `{ type: 'image', data, mimeType }`, alone or in a list with text parts,
+  and the model sees it; put words about the picture in a text part. A tool can also call
+  `context.addPicture()`. `computer_screenshot` and the tools of MCP servers do, so their hooks get the
+  same text as before; a hook that changes that text keeps the picture back. So does an output
+  guardrail of the tool that refuses or changes the result, for the pictures given to `context.addPicture()`.
+- For a picture that a tool returns as a content part, events and run records name it, as
+  `[image: image/png]`, and no longer carry its data; a `post_tool_call` hook still gets what the tool
+  returned. A result that also holds other kinds of parts and no picture that can be shown stays as it is. A durable run that is resumed does not show
+  the pictures of earlier calls again.
+- From the fourth equal result of the same tool call on, the model is told that it repeats itself.
+- Langfuse gets the traces of agents again. They went through the `langfuse` package, which sends to a
+  route that Langfuse Cloud has removed. They are now sent by OpenTelemetry, and no package is needed.
+  A server of your own needs Langfuse 3.22.0 or later. Spans recorded by hand with
+  `createLangfuseObservability()` arrive too, and a refused batch is reported. Such a span is sent
+  when it ends, so one that never ends is not sent, and a metric without a `traceId` is not sent.
+- `context: true` uses the full context of current Claude and Gemini models, and the real one of the
+  smaller GPT-5 models. Long chats with these Claude and Gemini models send more tokens than before.
+- `FileMemory`: a write that fails changes nothing, and can be repeated. An entry that is being added
+  while `clear()` runs no longer comes back after a restart, and a failed `fromJSON()` keeps the old
+  entries. A `clear()` or `fromJSON()` asked for after an `add()` or `update()` wins over it.
+  If the disk reports a failure after a whole record reached the file, that record is there after a restart.
+  `get(id)` and `getVersions(id)` wait for an `update()` of that entry; `getAll()` and `search()` show the old
+  text until it is saved.
+- `gemini-2.5-flash-image` keeps its own window of 32,768 tokens with `context: true`.
+- Langfuse: a score keeps the tags it was recorded with, scores dropped at the limit of 1,000 are counted,
+  and a `flush()` with nothing to send no longer makes `shutdown()` miss a later score. A blank `apiKey`
+  falls back to the environment, and a `traceName` of your own is kept.
+- Traces over OpenTelemetry, for every vendor: a blank `baseUrl` falls back to the environment, values
+  such as `BigInt` no longer throw, and the latency and the retry count are kept.
+- When an agent that another one uses, as a tool or by a handoff, cannot reach its model, the outer model reads one plain
+  sentence, such as `Error: The model call failed: rate limit (status 429).` What the provider said is in the log.
+  Passwords and keys in the message of a failed tool are shown as `[REDACTED]`, to the model and in the log.
+- A failed request of the AI SDK is logged without the conversation: `requestBodyValues`, `responseBody` and
+  `responseHeaders` of such an error can be read by name, and are not printed.
+- Knowledge folders: a file that is gone leaves the index, and a file that an ignore rule names stays out.
+- The model router no longer picks `gpt-4o` or `gpt-4o-mini` by itself (OpenAI switches them off on
+  14 January 2027); name them to keep using them. Amazon Bedrock counts as a vendor of its own.
+- Task board: the chat a task was made in can be stored (`origin`, `getOrigin()`), as in Python.
+- Perplexity search requests say that they come from PraisonAI (`X-Pplx-Integration`).
+- Evaluation: the relevance and keyword scores count each distinct word once, so scores can differ from before.
+- Small fixes: the repository map shows each file once, sentence chunks keep numbers such as `3.14` whole,
+  a schedule time keeps its fraction of a second, and `getTrend()` with a window of 0 returns nothing.
+
 ## 1.15.0 (December 2026)
 
 - `Task` takes `maxRetryDelay`, the longest wait in seconds between two tries with `retryDelay`. It is 300 by default,
