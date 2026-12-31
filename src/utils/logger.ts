@@ -1,4 +1,4 @@
-import { createAsyncStore, type AsyncStore } from '../agent/run-scope';
+import { openAsyncStore, type AsyncStore } from '../agent/run-scope';
 
 export enum LogLevel {
     DEBUG = 0,
@@ -74,29 +74,44 @@ export interface LogFormatter {
     format(record: LogRecord): string;
 }
 
+/** Of objects that come more than once, so many are printed again: a net of objects has a huge number of paths. */
+const MAX_REPEATED = 1000;
+
 function circularReplacer() {
     const seen = new WeakSet();
-    return (key: string, value: any) => {
-        if (typeof value === 'object' && value !== null) {
-            if (seen.has(value)) {
-                return '[Circular]';
-            }
-            seen.add(value);
+    let repeated = 0;
+    /** The objects around the current value, outermost first, and what is printed for each. */
+    const around: { value: object; printed: object }[] = [];
+    return function (this: unknown, _key: string, value: any) {
+        if (typeof value !== 'object' || value === null) return value;
+        // `this` is the printed object that holds the value: those after it are complete.
+        while (around.length > 0 && around[around.length - 1].printed !== this) around.pop();
+        if (seen.has(value)) {
+            if (around.some((outer) => outer.value === value)) return '[Circular]';
+            if (++repeated > MAX_REPEATED) return '[Repeated]';
         }
+        seen.add(value);
+        let printed = value;
         // JSON.stringify(new Error('x')) is '{}': name, message and stack are not enumerable.
         if (value instanceof Error) {
             const { name, message, stack } = value;
-            return { ...value, name, message, stack };
+            printed = { ...value, name, message, stack };
         }
-        return value;
+        around.push({ value, printed });
+        return printed;
     };
 }
 
-function safeStringify(value: unknown, indent?: number): string {
+/** JSON of anything: circular data and errors as well. Never throws. @internal */
+export function safeStringify(value: unknown, indent?: number): string {
     try {
         return JSON.stringify(value, circularReplacer(), indent);
     } catch {
-        return String(value);
+        try {
+            return String(value);
+        } catch {
+            return '[cannot be printed]'; // no `toString`, or one that throws
+        }
     }
 }
 
@@ -273,6 +288,7 @@ export class Logger {
     private static outsideRuns: RunLogs = 'all';
     /** What the run this code belongs to lets through. */
     private static runVerbosity: AsyncStore<RunLogs> | null | undefined;
+    private static openingStore?: Promise<void>;
 
     private static get level(): LogLevel {
         if (this._level === undefined) {
@@ -282,18 +298,6 @@ export class Logger {
             this._level = logLevel === 'debug' ? LogLevel.DEBUG : LogLevel.INFO;
         }
         return this._level;
-    }
-
-    private static getCircularReplacer() {
-        return circularReplacer();
-    }
-
-    private static formatContext(context: any): string {
-        try {
-            return JSON.stringify(context, this.getCircularReplacer(), 2);
-        } catch (error) {
-            return String(context);
-        }
     }
 
     /** The lowest level that is printed, in place of the environment variable `LOGLEVEL`. */
@@ -328,7 +332,7 @@ export class Logger {
         const others = this.runs.all + this.runs.warnings + this.runs.none - this.runs[logs];
         let marked = others > 0 || (inherited !== undefined && inherited !== logs);
         if (marked) {
-            if (this.runVerbosity === undefined) this.runVerbosity = createAsyncStore<RunLogs>();
+            if (this.runVerbosity === undefined) await (this.openingStore ??= openAsyncStore<RunLogs>().then((store) => { this.runVerbosity = store; }));
             marked = this.runVerbosity !== null;
         }
         this.runs[logs]++;
@@ -360,8 +364,8 @@ export class Logger {
         return this.runVerbosity?.getStore() ?? (this.unmarked.count > 0 ? this.unmarked.logs : this.outsideRuns);
     }
 
-    /** Whether lines that are no warning, which go to stdout, are left out. */
-    private static get silent(): boolean {
+    /** Whether lines that are no warning, which go to stdout, are left out. @internal */
+    static get silent(): boolean {
         return this.allowed !== 'all';
     }
 
@@ -412,42 +416,49 @@ export class Logger {
             return;
         }
 
-        if (this.formatter) {
-            const callSite = captureCallSite();
-            const errorFromContext =
-                context && typeof context === 'object' && (context as any).error instanceof Error
-                    ? (context as any).error
-                    : undefined;
-            const record: LogRecord = {
-                name: name ?? ROOT_LOGGER_NAME,
-                level: LEVEL_NAMES[level],
-                message,
-                timestamp: new Date(),
-                ...callSite,
-                error: errorFromContext,
-                context: context === undefined ? undefined : context,
-                extraData: extraData ?? undefined,
-            };
-            this.write(level, this.formatter.format(record));
-            return;
-        }
-
         const labelled = name ? `[${name}] ${message}` : message;
-        if (this.pretty) {
-            if (level === LogLevel.WARN) {
-                await (await prettyLogger()).warning(labelled, context);
-            } else if (level === LogLevel.ERROR) {
-                await (await prettyLogger()).error(labelled, context instanceof Error ? circularReplacer()('', context) : context);
-            } else {
-                await (await prettyLogger()).info(labelled, context);
-            }
-            return;
-        }
-
-        this.write(
+        const plain = () => this.write(
             level,
-            `[${LEVEL_TAGS[level]}] ${labelled}${context ? '\nContext: ' + this.formatContext(context) : ''}`
+            `[${LEVEL_TAGS[level]}] ${labelled}${context ? '\nContext: ' + safeStringify(context, 2) : ''}`
         );
+        // Most callers do not wait for a line, and a rejection that nobody handles ends the program.
+        try {
+            if (this.formatter) {
+                const callSite = captureCallSite();
+                const errorFromContext =
+                    context && typeof context === 'object' && (context as any).error instanceof Error
+                        ? (context as any).error
+                        : undefined;
+                const record: LogRecord = {
+                    name: name ?? ROOT_LOGGER_NAME,
+                    level: LEVEL_NAMES[level],
+                    message,
+                    timestamp: new Date(),
+                    ...callSite,
+                    error: errorFromContext,
+                    context: context === undefined ? undefined : context,
+                    extraData: extraData ?? undefined,
+                };
+                this.write(level, this.formatter.format(record));
+                return;
+            }
+
+            if (this.pretty) {
+                if (level === LogLevel.WARN) {
+                    await (await prettyLogger()).warning(labelled, context);
+                } else if (level === LogLevel.ERROR) {
+                    await (await prettyLogger()).error(labelled, context);
+                } else {
+                    await (await prettyLogger()).info(labelled, context);
+                }
+                return;
+            }
+
+            plain();
+        } catch (error) {
+            plain();
+            console.error(`[ERROR] The line above could not be printed as asked: ${(error as Error)?.message ?? error}`);
+        }
     }
 
     private static write(level: LogLevel, line: string): void {
@@ -460,6 +471,11 @@ export class Logger {
         } else {
             console.log(line);
         }
+    }
+
+    /** Whether debug lines are printed: a line that is not costs nothing when nobody makes it. @internal */
+    static get debugging(): boolean {
+        return this.level === LogLevel.DEBUG;
     }
 
     static debug(message: string, context?: any): Promise<void> {
@@ -516,11 +532,13 @@ export class Logger {
         }
     }
 
-    static async stopSpinner(success: boolean = true): Promise<void> {
-        // Not `silent`: a spinner started before a mute must still stop.
-        if (!this.verbose) return;
+    /** Not `silent`: a spinner started before a mute must still stop. @internal */
+    static get mayHaveSpinner(): boolean {
+        return this.verbose && this.pretty;
+    }
 
-        if (this.pretty) {
+    static async stopSpinner(success: boolean = true): Promise<void> {
+        if (this.mayHaveSpinner) {
             await (await prettyLogger()).stopSpinner(success);
         } else {
             // Already logged in startSpinner

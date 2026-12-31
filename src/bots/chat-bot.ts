@@ -7,16 +7,21 @@
  * sending, chunking and retries come from {@link BasePlatformAdapter}.
  */
 import { AgentSessions, type ChatAgent } from '../os/agent-sessions';
-import { isSdkAgent } from '../agent/fork';
+import { isSdkAgent, isSdkTeam } from '../agent/fork';
 import type { Agent } from '../agent/simple';
 import { redactError } from '../observability/redact';
 import { setHidden } from '../utils/hidden';
 import { Logger } from '../utils/logger';
+import { timerDelay } from '../utils/timers';
 import { BasePlatformAdapter, classifySendError, type SendResult } from './base';
+import { APPROVAL_DATA, approversOf, handlersFor, isApprover, NOT_AUTHORIZED, NOT_OPEN } from './approvals';
+import type { ApprovalPlatform } from './chat-approval';
 import { BotConfig, type BotConfigOptions } from './config';
 import { startWebhookServer, type WebhookContext, type WebhookHandler, type WebhookServer } from './http';
 import { PairingStore } from './pairing';
 import { ChatCommandInfo, type ChatCommandProtocol } from './protocols';
+import { requireToolApproval } from './tool-approval';
+import type { BotApprovals } from './turn-approvals';
 
 /** One message a person sent, in the same shape for every platform. */
 export interface IncomingChatMessage {
@@ -27,6 +32,8 @@ export interface IncomingChatMessage {
   /** Thread or topic inside the chat. It is a conversation of its own. */
   threadId?: string;
   userId: string;
+  /** Other ids of the same user on this platform. A list that has any of the ids has the user. */
+  otherIds?: string[];
   userName?: string;
   /** The text without the mention of the bot. Empty for a picture, voice note or file. */
   text: string;
@@ -47,6 +54,47 @@ export type ChatMessageHandler = (message: IncomingChatMessage) => unknown;
 /** A command such as `/status`. Text it returns is sent as the answer. */
 export type ChatCommandHandler = (message: IncomingChatMessage, args: string) => unknown;
 
+/** A button that a person pressed below a message of the bot. */
+export interface ChatAction {
+  /** The platform's id of the press. */
+  id: string;
+  userId: string;
+  userName?: string;
+  /** Empty when the platform does not say it. No approval is given with such a button. */
+  chatId: string;
+  /** The message with the button. Empty when the platform does not say it. */
+  messageId: string;
+  /** What the button stands for. */
+  data: string;
+}
+
+/**
+ * Take a pressed button. Text is shown to the person who pressed it, and to
+ * nobody else; '' shows nothing; `undefined` leaves the button to other handlers.
+ *
+ * Everybody who sees a message can press its buttons, also people the bot does not answer:
+ * only the `blocklist` is checked before. Look at `action.userId` when a button is not for all.
+ * Answer quickly, as Discord waits three seconds.
+ */
+export type ChatActionHandler = (action: ChatAction) => string | undefined | Promise<string | undefined>;
+
+/** Where a bot asks before a tool runs, and who may answer. */
+export interface BotApprovalOptions {
+  /**
+   * One chat for all questions. Default: the chat the message came from. In a private chat with
+   * somebody who may not approve, the first of those who may is asked in a private chat instead.
+   */
+  chatId?: string;
+  /**
+   * User ids that may approve. Default: the variable `TELEGRAM_APPROVERS` (or the name of the other
+   * platform), else `ownerUserId`, else the person whose private chat `chatId` is. Those in
+   * `allowedUsers` may write to the bot, which does not mean that they may approve.
+   */
+  allowedApprovers?: string[];
+  /** Seconds until a question without an answer counts as no. Default: 300. */
+  timeout?: number;
+}
+
 /** Anything with `chat()`: an Agent, an AgentTeam, or your own object. */
 export interface BotAgent {
   name?: string;
@@ -66,6 +114,13 @@ export interface ChatBotOptions extends BotConfigOptions {
   sessionScope?: 'per_chat' | 'per_user';
   /** Conversations kept in memory. Default: 1000. Give the agent a `db` to keep them for good. */
   maxSessions?: number;
+  /**
+   * Ask in the chat, with buttons, before a tool runs that needs an approval. With
+   * `autoApproveTools: false` that is every tool. An agent with an `ApprovalManager` keeps it.
+   * Without this setting, `autoApproveTools: false` asks the owner of the bot, unless the program
+   * has a backend or handler for approvals.
+   */
+  approvals?: BotApprovalOptions;
   /** Where approved users are kept. Default: the file the Python gateway uses. */
   pairingStore?: PairingStore;
   /** Address the webhook server listens on. Default: 127.0.0.1. */
@@ -77,9 +132,20 @@ export interface BotStartOptions {
   server?: boolean;
 }
 
+export interface BotStopOptions {
+  /**
+   * What happens to answers being written. `'finish'` takes the bot offline and lets them go out
+   * after `stop()` returned; `idle()` waits for them, and a second `stop()` cancels them. Default: `'cancel'`.
+   */
+  answers?: 'cancel' | 'finish';
+}
+
+/** The settings that say who may write, and when a group message is for the bot. */
+export type BotAccess = Pick<ChatBotOptions, 'allowedUsers' | 'blocklist' | 'allowedChannels' | 'ownerUserId' | 'unknownUserPolicy' | 'groupPolicy'>;
+
 /** Settings of BotConfig that the JavaScript bots do not act on. Asking for one is said out loud. */
 const NOT_SUPPORTED: Array<keyof BotConfigOptions> = [
-  'pollingInterval', 'defaultTools', 'autoApproveTools', 'debounceMs', 'ackEmoji', 'doneEmoji', 'ackScope', 'busyAck', 'threadThreshold',
+  'pollingInterval', 'defaultTools', 'debounceMs', 'ackEmoji', 'doneEmoji', 'ackScope', 'busyAck', 'threadThreshold',
   'workspaceDir', 'workspaceAccess', 'workspaceScope', 'streaming', 'streamEditIntervalMs',
 ];
 
@@ -89,7 +155,7 @@ const REMEMBERED_IDS = 2000;
 
 /** The settings, from `config` and from the options written next to it. */
 export function readBotConfig(options: ChatBotOptions): BotConfig {
-  const { agent: _a, routes: _r, config, blocklist: _b, sessionScope: _s, maxSessions: _m, pairingStore: _p, webhookHost: _w, ...own } = options;
+  const { agent: _a, routes: _r, config, blocklist: _b, sessionScope: _s, maxSessions: _m, pairingStore: _p, webhookHost: _w, approvals: _q, ...own } = options;
   const written = Object.fromEntries(Object.entries(own).filter(([, value]) => value !== undefined));
   return new BotConfig({ ...(config as BotConfigOptions | undefined), ...written });
 }
@@ -102,7 +168,7 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
   /** The bot's own name on the platform, known once it started. */
   botName = '';
   declare readonly config: BotConfig;
-  declare protected readonly options: ChatBotOptions;
+  declare protected options: ChatBotOptions;
 
   /** The webhook of the platform, where it has one. */
   readonly webhook?: WebhookHandler;
@@ -114,20 +180,33 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
   private declare agent: BotAgent | undefined;
   /** Whether `unknownUserPolicy` was written, and is not just the default. */
   private declare readonly policyWritten: boolean;
+  /** Who may write has to be let in by these as well. */
+  private declare limit: BotAccess | undefined;
   private declare readonly sessions: AgentSessions;
   private declare readonly commands: Map<string, { info: ChatCommandInfo; run: ChatCommandHandler }>;
   private declare readonly handlers: ChatMessageHandler[];
+  private declare readonly actionHandlers: ChatActionHandler[];
+  private declare turnApprovals: Promise<BotApprovals> | undefined;
   private declare readonly seen: Set<string>;
   private declare readonly warned: Set<string>;
-  private declare readonly active: Map<string, Set<AbortController>>;
+  /** The turns of each conversation, with the message they answer. */
+  private declare readonly active: Map<string, Map<AbortController, IncomingChatMessage>>;
   private declare readonly lastUsed: Map<string, number>;
   private declare readonly work: Set<Promise<unknown>>;
   private declare store: PairingStore | undefined;
+  /** Fires when the bot stops, so that a failed answer is not sent again. */
+  private declare stopping: AbortController;
+  /** Ends each wait of {@link sleep}. One listener per wait on the signal makes Node 18 and 20 warn of a leak. */
+  private declare readonly waits: Set<() => void>;
   private declare finish: ((error?: unknown) => void) | undefined;
   private declare finished: Promise<void> | undefined;
+  /** Settles when the last `start()` is over, also one that was stopped. */
+  private declare connecting: Promise<unknown> | undefined;
   private declare identified: Promise<void> | undefined;
   private declare server: WebhookServer | undefined;
   private declare ownServer: boolean;
+  /** Offline, and still writing its last answers. */
+  private declare leaving: boolean;
 
   constructor(options: ChatBotOptions = {}) {
     super();
@@ -135,10 +214,10 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     // A BotConfig object has a value for every setting, so only the options next to it count as written.
     const written: BotConfigOptions = options.config instanceof BotConfig ? options : { ...options.config, ...options };
     setHidden(this, {
-      options, config, policyWritten: written.unknownUserPolicy !== undefined, agent: options.agent, store: options.pairingStore,
-      sessions: new AgentSessions(options.maxSessions ?? 1000, 'Bot'), commands: new Map(), handlers: [], seen: new Set(),
-      warned: new Set(), active: new Map(), lastUsed: new Map(), work: new Set(), finish: undefined, finished: undefined,
-      identified: undefined, server: undefined, ownServer: true,
+      options, config, policyWritten: written.unknownUserPolicy !== undefined, limit: undefined, agent: options.agent, store: options.pairingStore,
+      sessions: new AgentSessions(options.maxSessions ?? 1000, 'Bot'), commands: new Map(), handlers: [], actionHandlers: [], turnApprovals: undefined, seen: new Set(),
+      warned: new Set(), active: new Map(), lastUsed: new Map(), work: new Set(), stopping: new AbortController(), waits: new Set(),
+      finish: undefined, finished: undefined, connecting: undefined, identified: undefined, server: undefined, ownServer: true, leaving: false,
     });
     if (options.agent && typeof options.agent.chat !== 'function') {
       throw new Error('A bot needs an agent with a chat() method, such as an Agent or an AgentTeam.');
@@ -149,8 +228,12 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     if (!['queue', 'interrupt'].includes(config.busyMode)) {
       throw new Error(`busyMode must be 'queue' or 'interrupt'. '${config.busyMode}' is not available in JavaScript yet.`);
     }
+    requireToolApproval(config, this.asksInChat, options.agent, options.routes?.dm, options.routes?.group);
     this.maxRetries = config.retryAttempts;
-    const ignored = NOT_SUPPORTED.filter((name) => written[name] !== undefined && written[name] !== false && written[name] !== 0);
+    // Of a BotConfig object, what differs from the default was written.
+    const plain = options.config instanceof BotConfig ? new BotConfig() : config;
+    const ignored = NOT_SUPPORTED.filter((name) => config[name] !== false && config[name] !== 0
+      && (written[name] !== undefined || String(config[name]) !== String(plain[name])));
     if (ignored.length) void Logger.warnAlways(`Bot: these settings have no effect in JavaScript yet: ${ignored.join(', ')}.`);
     this.addBuiltInCommands();
   }
@@ -166,18 +249,14 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
   async start(options: BotStartOptions = {}): Promise<void> {
     if (this.finished) return;
     this.ownServer = options.server ?? true;
-    this.finished = new Promise<void>((resolve, reject) => {
+    this.leaving = false;
+    const online = this.finished = new Promise<void>((resolve, reject) => {
       this.finish = (error) => (error === undefined ? resolve() : reject(error as Error));
     });
     // run() reports a later failure; without run() it was already logged.
-    this.finished.catch(() => undefined);
-    try {
-      await this.connect();
-    } catch (error) {
-      this.finished = undefined;
-      await this.disconnect().catch(() => undefined);
-      throw error;
-    }
+    online.catch(() => undefined);
+    await (this.connecting = this.goOnline(online, this.connecting));
+    if (this.finished !== online) return;
     const c = this.config;
     if (this.agent && !this.openToNewUsers && !c.allowedUsers.length && !c.ownerUserId && c.unknownUserPolicy === 'deny'
       && !this.pairing().listPaired().some((p) => p.channelType === this.platform)) {
@@ -185,6 +264,21 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
         `${this.platform} bot: nobody may write to it yet. Set allowedUsers or ownerUserId, `
         + "unknownUserPolicy: 'pair' to approve people one by one, or unknownUserPolicy: 'allow' for everyone.",
       );
+    }
+  }
+
+  /** Connect, unless `online` is not wanted any more. An earlier start that was stopped is over first: they share one connection. */
+  private async goOnline(online: Promise<void>, before?: Promise<unknown>): Promise<void> {
+    await before?.catch(() => undefined);
+    if (this.finished !== online) return;
+    try {
+      await this.approvals();
+      await this.connect();
+      if (this.finished !== online) await this.disconnect();
+    } catch (error) {
+      if (this.finished === online) this.finished = undefined;
+      await this.disconnect().catch(() => undefined);
+      throw error;
     }
   }
 
@@ -202,14 +296,25 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     }
   }
 
-  /** Go offline. Answers being written are cancelled. */
-  async stop(): Promise<void> {
-    if (!this.finished) return;
-    const finish = this.finish;
+  /** Go offline. Answers being written are cancelled, unless `answers` is `'finish'`. */
+  async stop({ answers = 'cancel' }: BotStopOptions = {}): Promise<void> {
+    if (!this.finished && !this.leaving) return;
+    const finish = this.finished && this.finish;
     this.finished = undefined;
-    await this.disconnect();
-    for (const key of [...this.active.keys()]) this.cancelTurns(key);
-    await this.idle();
+    this.leaving = answers === 'finish';
+    if (this.leaving) {
+      if (finish) await this.disconnect();
+      return finish?.();
+    }
+    this.stopping.abort();
+    for (const end of [...this.waits]) end();
+    try {
+      if (finish) await this.disconnect();
+      for (const key of [...this.active.keys()]) this.cancelTurns(key);
+      await this.idle();
+    } finally {
+      this.stopping = new AbortController();
+    }
     finish?.();
   }
 
@@ -265,6 +370,74 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     while (this.work.size) await Promise.allSettled([...this.work]);
   }
 
+  // ---- Buttons and approvals ------------------------------------------------
+
+  /** Be told when somebody presses a button that `send()` put below a message. */
+  onAction(handler: ChatActionHandler): this {
+    this.actionHandlers.push(handler);
+    return this;
+  }
+
+  /** Hand a pressed button to its handler. It is no message: the agent does not see it. `tell` confirms it to the platform. */
+  protected press(action: ChatAction, tell: (text: string) => Promise<unknown>, context: WebhookContext = {}): void {
+    if (this.isRepeated(`press:${action.id}`)) return;
+    const task = this.track(this.takeAction(action).then(tell));
+    context.waitUntil?.(task);
+  }
+
+  private async takeAction(action: ChatAction): Promise<string> {
+    if (!action.userId || this.access.some(({ blocklist }) => this.isListed(action.userId, blocklist ?? []))) return NOT_AUTHORIZED;
+    for (const handler of handlersFor(action.data, this.actionHandlers)) {
+      try {
+        const said = await handler(action);
+        if (said !== undefined) return said;
+      } catch (error) {
+        void Logger.error(`${this.platform} bot: a handler for buttons failed:`, redactError(error));
+      }
+    }
+    return APPROVAL_DATA.test(action.data) ? NOT_OPEN : '';
+  }
+
+  /** The platform by name, and how it shows a question with buttons. Without it, the bot cannot ask in its chat. */
+  protected get approvalPlatform(): { name: string; connect(): Promise<ApprovalPlatform> } | undefined {
+    return undefined;
+  }
+
+  /** Who may approve, when the bot can ask in the chat. */
+  private get approvers(): string[] {
+    return approversOf(this.approvalPlatform?.name, { approvals: this.options.approvals, config: this.config });
+  }
+
+  private get asksInChat(): boolean {
+    return this.approvers.length > 0;
+  }
+
+  /** What answers for the tools of a turn, when the bot was told to ask and can. */
+  private approvals(): Promise<BotApprovals> | undefined {
+    const { approvals } = this.options;
+    if (!approvals && !this.asksInChat) return undefined;
+    if (!this.turnApprovals) {
+      this.turnApprovals = (async () => {
+        const { approvers, approvalPlatform: platform } = this;
+        const who = `The ${this.platform} bot`;
+        if (!platform) throw new Error(`${who} cannot ask for approvals in a chat. Use setApprovalBackend() instead.`);
+        if (!approvers.length) throw new Error(`${who} needs somebody who may approve. Set approvals: { allowedApprovers: [...] } or ownerUserId.`);
+        const { BotApprovals } = await import('./turn-approvals');
+        return new BotApprovals(this, await platform.connect(), {
+          approvals, approvers, directChat: (userId) => this.directChat(userId),
+          mayStill: (userId) => !this.limit || isApprover(platform.name, userId, approversOf(platform.name, this.limit)),
+        });
+      })();
+      this.turnApprovals.catch(() => (this.turnApprovals = undefined));
+    }
+    return this.turnApprovals;
+  }
+
+  /** The id of the chat with one user. On most platforms it is the id of the user. */
+  protected async directChat(userId: string): Promise<string> {
+    return userId;
+  }
+
   // ---- Messages -----------------------------------------------------------
 
   /** Answer messages yourself, before the agent sees them. */
@@ -286,9 +459,11 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     return this.options.routes?.[isGroup ? 'group' : 'dm'] ?? this.agent;
   }
 
-  /** Give the bot another agent. Conversations start again. */
-  setAgent(agent: BotAgent): void {
+  /** Give the bot another agent. Conversations start again. `routes`, when given, replaces the agents for direct messages and groups. */
+  setAgent(agent: BotAgent, routes?: ChatBotOptions['routes']): void {
+    requireToolApproval(this.config, this.asksInChat, agent, ...Object.values(routes ?? {}));
     this.agent = agent;
+    if (routes) this.options = { ...this.options, routes };
   }
 
   /** Handle one message without holding up the connection it came from. */
@@ -339,9 +514,8 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
 
   /** Python parity: effective_group_policy and resolve_ingress_admission. */
   private isForBot(message: IncomingChatMessage, isCommand: boolean): boolean {
-    const { groupPolicy, mentionRequired } = this.config;
-    if (groupPolicy === 'respond_all' || (groupPolicy === 'mention_only' && !mentionRequired)) return true;
-    return isCommand || (message.mentioned && groupPolicy !== 'command_only');
+    return this.access.every(({ groupPolicy }) => groupPolicy === 'respond_all' || (groupPolicy === 'mention_only' && !this.config.mentionRequired)
+      || isCommand || (message.mentioned && groupPolicy !== 'command_only'));
   }
 
   /** `/name args`, also as `/name@bot args`. A command for another bot is not a command. */
@@ -360,32 +534,68 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     return id.trim().replace(new RegExp(`^${this.platform}:`, 'i'), '').toLowerCase();
   }
 
-  private isListed(userId: string, list: Array<string | null | undefined>): boolean {
-    const key = this.userKey(userId);
+  private isListed(id: string, list: Array<string | null | undefined>): boolean {
+    const key = this.userKey(id);
     return key !== '' && list.some((entry) => entry && this.userKey(String(entry)) === key);
   }
 
-  private isOwner(userId: string): boolean {
-    return this.isListed(userId, [this.config.ownerUserId]);
+  /** Whether the list has the sender, under any of the ids that came with the message. */
+  protected isSenderListed({ userId, otherIds = [] }: IncomingChatMessage, list: Array<string | null | undefined>): boolean {
+    return [userId, ...otherIds].some((id) => this.isListed(id, list));
+  }
+
+  /** The settings that all have to let a message in. */
+  private get access(): BotAccess[] {
+    const { allowedUsers, allowedChannels, ownerUserId, unknownUserPolicy, groupPolicy } = this.config;
+    const own: BotAccess = {
+      allowedUsers, allowedChannels, ownerUserId, groupPolicy, blocklist: this.options.blocklist,
+      // 'deny' is also the default, which an open platform does not go by.
+      unknownUserPolicy: this.policyWritten || unknownUserPolicy !== 'deny' ? unknownUserPolicy : undefined,
+    };
+    return this.limit ? [own, this.limit] : [own];
+  }
+
+  /**
+   * Let in only whom `limit` lets in as well, until it is called without one. Answers for others are cancelled.
+   * @internal For a bot whose successor, with other settings, cannot start.
+   */
+  limitTo(limit?: BotAccess): void {
+    this.limit = limit;
+    if (!limit) return;
+    for (const turns of this.active.values()) turns.forEach((message, turn) => { if (!this.mayWrite(message)) turn.abort(); });
+  }
+
+  private isOwner(message: IncomingChatMessage): boolean {
+    return this.access.every(({ ownerUserId }) => this.isSenderListed(message, [ownerUserId]));
+  }
+
+  private isOpen({ unknownUserPolicy, allowedUsers }: BotAccess): boolean {
+    return unknownUserPolicy === 'allow' || (this.openByDefault && unknownUserPolicy === undefined && !allowedUsers?.length);
+  }
+
+  /** Why a sender that no list has gets no answer although the bot is open to new users. */
+  protected notComparable(_message: IncomingChatMessage, _access: BotAccess): string | undefined {
+    return undefined;
   }
 
   private get openToNewUsers(): boolean {
-    const { unknownUserPolicy, allowedUsers } = this.config;
-    if (unknownUserPolicy === 'allow') return true;
-    return this.openByDefault && !this.policyWritten && !allowedUsers.length;
+    return this.access.every((access) => this.isOpen(access));
   }
 
   /** Python parity: is_sender_allowed. The block list wins over all, and the owner over the rest. */
   private mayWrite(message: IncomingChatMessage): boolean {
-    const { userId } = message;
-    if (!userId || this.isListed(userId, this.options.blocklist ?? [])) return false;
-    if (this.isOwner(userId)) return true;
-    if (!this.isChatAllowed(message)) return false;
-    return this.openToNewUsers || this.isListed(userId, this.config.allowedUsers) || this.pairing().isPaired(userId, this.platform);
+    const { userId, otherIds = [] } = message;
+    return Boolean(userId) && this.access.every((access) => {
+      if (this.isSenderListed(message, access.blocklist ?? [])) return false;
+      if (this.isSenderListed(message, [access.ownerUserId])) return true;
+      if (!this.isChatAllowed(message, access)) return false;
+      return (this.isOpen(access) && !this.notComparable(message, access)) || this.isSenderListed(message, access.allowedUsers ?? [])
+        || [userId, ...otherIds].some((id) => this.pairing().isPaired(id, this.platform));
+    });
   }
 
-  protected isChatAllowed(message: IncomingChatMessage): boolean {
-    return !this.config.allowedChannels.length || this.isListed(message.chatId, this.config.allowedChannels);
+  protected isChatAllowed(message: IncomingChatMessage, { allowedChannels }: BotAccess = this.config): boolean {
+    return !allowedChannels?.length || this.isListed(message.chatId, allowedChannels);
   }
 
   private pairing(): PairingStore {
@@ -394,11 +604,13 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
 
   private async askToPair(message: IncomingChatMessage): Promise<void> {
     const { userId } = message;
-    const blocked = this.isListed(userId, this.options.blocklist ?? []);
-    if (this.config.unknownUserPolicy !== 'pair' || blocked || !this.isChatAllowed(message)) {
+    const { access } = this;
+    const blocked = access.some(({ blocklist }) => this.isSenderListed(message, blocklist ?? []));
+    const why = blocked ? undefined : access.map((each) => this.notComparable(message, each)).find(Boolean);
+    if (blocked || why || !access.every((each) => each.unknownUserPolicy === 'pair' && this.isChatAllowed(message, each))) {
       if (this.warned.size < REMEMBERED_IDS && !this.warned.has(userId)) {
         this.warned.add(userId);
-        void Logger.warnAlways(`${this.platform} bot: user ${userId} in chat ${message.chatId} is not allowed to write, so the message was ignored.`);
+        void Logger.warnAlways(`${this.platform} bot: user ${userId} in chat ${message.chatId} ${why ?? 'is not allowed to write'}, so the message was ignored.`);
       }
       return;
     }
@@ -441,15 +653,19 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     if (busyMode === 'interrupt') this.cancelTurns(key);
 
     const turn = new AbortController();
-    const turns = this.active.get(key) ?? new Set();
-    this.active.set(key, turns.add(turn));
+    const turns = this.active.get(key) ?? new Map();
+    this.active.set(key, turns.set(turn, message));
     const typing = this.showTyping(message.chatId);
     let reply: unknown;
     try {
+      const approvals = await this.approvals();
       reply = await this.sessions.run(agent as ChatAgent, key, (own) => {
         turn.signal.throwIfAborted();
-        // A team's second argument is a settings object, so only an Agent gets the signal.
-        return isSdkAgent(own) ? own.chat(message.text, undefined, turn.signal) : (own as BotAgent).chat(message.text);
+        // Checked for each answer, because an agent can get tools at any time.
+        requireToolApproval(this.config, Boolean(approvals), own);
+        // Another kind of agent may take something else as its second argument.
+        const chat = async () => (isSdkAgent(own) || isSdkTeam(own) ? own.chat(message.text, { signal: turn.signal }) : (own as BotAgent).chat(message.text));
+        return approvals ? approvals.during(message, this.config.autoApproveTools !== true, chat, turn.signal) : chat();
       });
     } catch (error) {
       if (turn.signal.aborted) return;
@@ -480,7 +696,7 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
 
   private cancelTurns(key: string): boolean {
     const turns = this.active.get(key);
-    turns?.forEach((turn) => turn.abort());
+    turns?.forEach((_, turn) => turn.abort());
     return Boolean(turns?.size);
   }
 
@@ -512,7 +728,7 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
       replyTo: message.isGroup ? message.id : null,
       metadata: message.threadId ? { threadId: message.threadId } : null,
     });
-    if (!result.ok) void Logger.error(`${this.platform} bot: an answer could not be sent: ${result.error}`);
+    if (!result.ok) void Logger.error(`${this.platform} bot: an answer to chat ${message.chatId} could not be sent: ${result.error}`);
   }
 
   /** Python parity: `maxMessageLength` can lower the platform's own limit, not raise it. */
@@ -520,6 +736,23 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     const limit = super.maxMessageLength;
     const own = this.config?.maxMessageLength ?? limit;
     return limit > 0 ? Math.min(limit, own > 0 ? own : limit) : own;
+  }
+
+  /** A platform can ask for minutes, which {@link stop} must not wait for. */
+  protected sleep(seconds: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.waits.delete(end);
+        resolve();
+      };
+      const timer = setTimeout(end, timerDelay(seconds * 1000));
+      this.waits.add(end);
+    });
+  }
+
+  protected get stopSignal(): AbortSignal {
+    return this.stopping.signal;
   }
 
   classifyError(error: unknown): SendResult {
@@ -553,14 +786,14 @@ export abstract class ChatBot extends BasePlatformAdapter implements ChatCommand
     add('whoami', 'Show your user id', (message) =>
       `User ID: ${message.userId}${message.userName ? `\nName: ${message.userName}` : ''}`);
     add('approve', 'Let a user in', async (message, code) => {
-      if (!this.isOwner(message.userId)) return 'Only the owner of this bot can do that.';
+      if (!this.isOwner(message)) return 'Only the owner of this bot can do that.';
       const paired = code ? await this.pairing().approve(this.platform, code) : null;
       if (!paired) return 'No request has this code. It may have expired.';
       await this.messageUser(paired.channelId, 'You have been approved. You can write to me now.');
       return `Approved ${paired.channelId}.`;
     }, true);
     add('deny', 'Refuse a user', async (message, code) => {
-      if (!this.isOwner(message.userId)) return 'Only the owner of this bot can do that.';
+      if (!this.isOwner(message)) return 'Only the owner of this bot can do that.';
       return (await this.pairing().reject(code)) ? 'Refused.' : 'No request has this code. It may have expired.';
     }, true);
   }

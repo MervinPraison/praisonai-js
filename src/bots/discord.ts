@@ -5,6 +5,7 @@
  * In the Developer Portal, turn on the "Message Content" intent of the bot.
  */
 import { SendResult, type ChatId, type MessageContent, type SendOptions } from './base';
+import type { ApprovalPlatform } from './chat-approval';
 import { ChatBot, type ChatBotOptions } from './chat-bot';
 import { callJson, PlatformApiError } from './http';
 import { PlatformCapabilities } from './protocols';
@@ -38,7 +39,7 @@ export class DiscordBot extends ChatBot {
   });
   private online?: { stop: AbortController; done: Promise<unknown> };
   /** What is needed to continue after a dropped connection without losing messages. */
-  private declare session: { id: string; url: string } | undefined;
+  private declare session: { id: string; url: string; silent?: boolean } | undefined;
   private sequence: number | null = null;
 
   constructor(options: DiscordBotOptions = {}) {
@@ -98,16 +99,18 @@ export class DiscordBot extends ChatBot {
   /** One Gateway connection, from hello to close. */
   private async gateway(url: string, signal: AbortSignal, onReady: () => void): Promise<SocketEnd> {
     let worked = false;
+    let greeted = false;
     let answered = true;
     let heart: ReturnType<typeof setTimeout> | undefined;
     const beat = (socket: BotSocket) => socket.send({ op: 1, d: this.sequence });
-    const target = new URL(this.session?.url ?? url);
+    const target = new URL(!this.session || this.session.silent ? url : this.session.url);
     target.search = '?v=10&encoding=json';
 
     const code = await runSocket('The Discord bot', target.toString(), signal, (event, socket) => {
       if (typeof event.s === 'number') this.sequence = event.s;
       switch (event.op) {
         case 10: { // Hello
+          greeted = true;
           const every = event.d.heartbeat_interval;
           const next = (wait: number) => {
             heart = setTimeout(() => {
@@ -139,12 +142,43 @@ export class DiscordBot extends ChatBot {
             onReady();
           }
           if (event.t === 'MESSAGE_CREATE') this.onMessageCreate(event.d);
+          if (event.t === 'INTERACTION_CREATE') this.onInteraction(event.d);
       }
     });
     clearTimeout(heart);
     if (NEW_SESSION.has(code)) this.session = undefined;
+    // The address for resuming can be out of reach: until one says hello, it and the general one take turns.
+    if (this.session) this.session.silent = !greeted && !this.session.silent;
     if (!this.session) this.sequence = null;
     return { worked, fatal: FATAL[code] ? new Error(`Discord closed the connection: ${FATAL[code]}.`) : undefined };
+  }
+
+  /** A pressed button. Discord wants it confirmed within three seconds; slash commands are left alone. */
+  private onInteraction({ id, token, type, data, message, channel_id: channel, member, user }: any): void {
+    if (type !== 3) return;
+    const who = member?.user ?? user;
+    this.press({
+      id: String(id),
+      userId: String(who?.id ?? ''),
+      userName: who?.username,
+      chatId: String(message?.channel_id ?? channel ?? ''),
+      messageId: String(message?.id ?? ''),
+      data: String(data?.custom_id ?? ''),
+    }, async (text) => {
+      // 64: only the person who pressed sees it. Type 6 says nothing.
+      const answer = text ? { type: 4, data: { content: text.slice(0, 2000), flags: 64, allowed_mentions: { parse: [] } } } : { type: 6 };
+      await this.call('POST', `/interactions/${id}/${token}/callback`, answer).catch((error) => {
+        // The full message has the address, which is a secret for some minutes.
+        throw new Error(`a pressed button could not be confirmed (${error?.status ?? error?.code ?? 'no connection'})`);
+      });
+    });
+  }
+
+  protected get approvalPlatform() {
+    return {
+      name: 'discord',
+      connect: async (): Promise<ApprovalPlatform> => new (await import('./discord-approval')).DiscordQuestions(this),
+    };
   }
 
   private onMessageCreate(message: any): void {
@@ -173,10 +207,13 @@ export class DiscordBot extends ChatBot {
     return new SendResult({ messageId: sent.id, chatId });
   }
 
+  protected async directChat(userId: string): Promise<string> {
+    return (await this.call('POST', '/users/@me/channels', { recipient_id: userId })).id;
+  }
+
   protected async messageUser(userId: string, text: string): Promise<SendResult> {
     try {
-      const channel = await this.call('POST', '/users/@me/channels', { recipient_id: userId });
-      return await super.messageUser(channel.id, text);
+      return await super.messageUser(await this.directChat(userId), text);
     } catch (error) {
       return this.classifyError(error);
     }

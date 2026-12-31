@@ -7,7 +7,9 @@ import { toToolParameters } from '../schema/to-json-schema';
 import { isToolCallResult, toolCallOutput } from '../mcp/result';
 import { MCP_TOOL } from '../utils/mcp-pagination';
 import { askWhenNeeded } from '../agent/features/approval-gate';
+import { sameAgent } from '../agent/loop/tool-objects';
 import { describeFunction, takesValues } from './from-function';
+import { nestedDefinition } from './tool-definition';
 
 /** One entry of an Agent's `tools`: a function, a tool object, or a named set of tool objects. */
 export type AgentTool = ((...args: any[]) => any) | object;
@@ -59,7 +61,7 @@ export function functionTool(name: string, fn: Function): NormalizedTool {
   return {
     name,
     definition: { type: 'function', function: { name, description: `Auto-generated function for ${name}`, parameters } },
-    run: call,
+    run: sameAgent(fn, call),
   };
 }
 
@@ -69,7 +71,7 @@ export function functionTool(name: string, fn: Function): NormalizedTool {
  */
 export function namedFunctionTool(name: string, fn: Function): NormalizedTool & { run: Function } {
   const { definition, run } = functionTool(name, fn);
-  return { name, definition, run: (args) => (takesValues(fn, args) ? run!(args) : fn(args)) };
+  return { name, definition, run: sameAgent(fn, (args: any) => (takesValues(fn, args) ? run!(args) : fn(args))) };
 }
 
 /** `{ weather: tool, search: tool }`; an entry's key is its name. */
@@ -92,8 +94,8 @@ function normalizeTool(given: Record<string, any>, place: string, key?: string):
     if (name && isObject(tool.inputSchema) && tool.type === undefined && !tool.function) {
       throw new TypeError(`${place} only describes the tool "${name}": it has no execute(). For an MCP client, pass \`await client.getToolsAsAISDK()\` instead of \`listTools()\`.`);
     }
-    // Already a definition: OpenAI's, a flat one, or a tool the provider runs itself.
-    if (name || typeof tool.type === 'string') return { name: name ?? tool.type, definition: tool };
+    // Already a definition: OpenAI's, or a tool the provider runs itself.
+    if (name || typeof tool.type === 'string') return { name: name ?? tool.type, definition: nestedDefinition(tool) };
     throw notATool(tool, place);
   }
   if (!name) {
