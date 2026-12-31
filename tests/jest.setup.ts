@@ -1,5 +1,5 @@
-// Increase timeout for all tests
-jest.setTimeout(10000);
+// Only a test that hangs takes this long. A slow machine needs seconds for what takes a tenth here.
+jest.setTimeout(30_000);
 
 // Provide a dummy key, so that a client can be made. Suites doing real API
 // calls override this themselves.
@@ -27,4 +27,20 @@ beforeAll(() => {
 
 afterAll(() => {
   // Cleanup any global test environment
+});
+
+// All test files of a worker share one process, and an AsyncLocalStorage that one of them leaves on would show in
+// the next (`async-store-idle.test.ts`). Some stay on on purpose, such as that of the approvals in a chat.
+const { AsyncLocalStorage } = jest.requireActual<typeof import('async_hooks')>('async_hooks');
+const used = new Set<{ disable(): void }>();
+const { run } = AsyncLocalStorage.prototype;
+beforeAll(() => {
+  AsyncLocalStorage.prototype.run = function (this: InstanceType<typeof AsyncLocalStorage>, ...args: any[]) {
+    used.add(this);
+    return (run as any).apply(this, args);
+  } as typeof run;
+});
+afterAll(() => {
+  AsyncLocalStorage.prototype.run = run;
+  used.forEach((store) => store.disable());
 });

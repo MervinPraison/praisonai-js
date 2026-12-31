@@ -193,7 +193,7 @@ src/
 │   └── output/, runtime/, config/
 │
 ├── (Python-parity modules) approval/, bots/, gateway/, runtime/, skills/,
-│   escalation/, goal/, planning/, plugins/, process/, rag/, db/, compute/,
+│   escalation/, goal/, planning/, kanban/, plugins/, process/, rag/, db/, compute/,
 │   managed/, model-harness/, os/, frameworks/, trace/, task/, utils/, …
 │
 └── index.ts            # Main exports
@@ -522,7 +522,7 @@ const hooks = createWorkflowHooks({
 
 ### 9.1 Steps
 
-`AgentFlow` is the class; `Workflow` is an alias. A step can be a function, an Agent, `parallel()`, `route()`, `loop()` or `repeatPattern()`.
+`AgentFlow` is the class; `Workflow` is an alias. A step can be a function, an Agent, `parallel()`, `route()`, `loop()`, `repeatPattern()` or `pause()`.
 
 ```typescript
 import { Agent, AgentFlow } from 'praisonai';
@@ -699,7 +699,7 @@ praisonai-ts help
 | **Quality** | `eval accuracy`, `eval performance`, `eval reliability`, `guardrail check`, `benchmark` |
 | **Models** | `providers`, `llm providers`, `llm test`, `llm validate`, `embed`, `image` |
 
-The source of truth is `src/cli/spec/cli-spec.ts` (`COMMANDS`). There is no `serve` command in the TypeScript CLI. `gateway start` and `gateway doctor` read Python's `gateway.yaml` through `src/gateway/config.ts`.
+The source of truth is `src/cli/spec/cli-spec.ts` (`COMMANDS`). There is no `serve` command in the TypeScript CLI. `gateway start` and `gateway doctor` read Python's `gateway.yaml` through `src/gateway/config.ts`. A running gateway holds Python's lock file (`src/gateway/pid-lock.ts`), which `gateway stop` and `gateway status` read.
 
 ---
 
@@ -880,7 +880,7 @@ For every feature/change, verify:
 - [ ] **Tests pass**: `npm test`
 - [ ] **TypeScript compiles**: `npm run build`, and with the tests `npx tsc -p tsconfig.test.json`
 - [ ] **Lint clean**: `npm run lint`
-- [ ] **Package shape**: `npm run verify:dist` after a build; `npm run check:examples` when examples change
+- [ ] **Package shape**: `npm run verify:dist` after a build; `npm run check:examples` when examples change; `npm run check:docs -- README.md ../../../PraisonAIDocs/docs/js` when a public name or option changes
 - [ ] **Parity gates pass** (§25): exports, signatures, behaviour
 - [ ] **No heavy imports at top-level**: Check lazy loading
 - [ ] **Async-safe**: Proper Promise handling

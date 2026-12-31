@@ -1,6 +1,6 @@
 # Feature Parity Tracker
 
-> **Version:** 1.7.6 | **Last Updated:** 2026-12-25
+> **Version:** 1.7.6 | **Last Updated:** 2026-12-30
 > **Source of Truth:** Python SDK (praisonaiagents)
 
 > [!IMPORTANT]
@@ -22,15 +22,15 @@
 
 | Metric | Count |
 |--------|-------|
-| Python Core Features | 433 |
+| Python Core Features | 435 |
 | Python Wrapper Features | 21 |
-| TypeScript Features | 2270 |
-| **Gap Count** | **3** |
+| TypeScript Features | 2304 |
+| **Gap Count** | **4** |
 | Stub Exported (parity shim only) | 0 |
 | P0 (Critical) | 0 |
 | P1 (High) | 0 |
 | P2 (Medium) | 0 |
-| P3 (Low) | 3 |
+| P3 (Low) | 4 |
 
 ## Gap Matrix
 
@@ -176,12 +176,13 @@
 | `validate` | ✅ | ✅ | low | ✅ exported |
 | `validate\_metadata` | ✅ | ✅ | low | ✅ exported |
 
-### P3_Advanced (303 exported, 0 stub, 3 missing)
+### P3_Advanced (304 exported, 0 stub, 4 missing)
 
 | Feature | Python | TypeScript | Effort | Status |
 |---------|--------|------------|--------|--------|
 | `DecisionTriageRouter` | ✅ | ❌ | high | ⏳ missing |
 | `asystem\_one` | ✅ | ❌ | low | ⏳ missing |
+| `require\_approval` | ✅ | ❌ | low | ⏳ missing |
 | `triage\_decision` | ✅ | ❌ | low | ⏳ missing |
 | `A2A` | ✅ | ✅ | low | ✅ exported |
 | `A2UI` | ✅ | ✅ | low | ✅ exported |
@@ -374,6 +375,7 @@
 | `TaskOutput` | ✅ | ✅ | high | ✅ exported |
 | `TemplateConfig` | ✅ | ✅ | low | ✅ exported |
 | `TerminationReason` | ✅ | ✅ | high | ✅ exported |
+| `ToolConfig` | ✅ | ✅ | low | ✅ exported |
 | `ToolExecutionError` | ✅ | ✅ | low | ✅ exported |
 | `ToolPluginProtocol` | ✅ | ✅ | medium | ✅ exported |
 | `ToolSearchConfig` | ✅ | ✅ | low | ✅ exported |
@@ -510,10 +512,10 @@ from praisonaiagents import AgentManager, AgentTeam, AutoAgents, AutoRagAgent, A
 </details>
 
 <details>
-<summary><strong>app</strong> (6 exports)</summary>
+<summary><strong>app</strong> (7 exports)</summary>
 
 ```python
-from praisonaiagents import AgentAppConfig, AgentAppProtocol, AgentOSConfig, AgentOSProtocol, AutoApproveBackend, ConsoleBackend
+from praisonaiagents import AgentAppConfig, AgentAppProtocol, AgentOSConfig, AgentOSProtocol, AutoApproveBackend, ConsoleBackend, require_approval
 ```
 
 </details>
@@ -537,7 +539,7 @@ from praisonaiagents import ConditionProtocol, DictCondition, ExpressionConditio
 </details>
 
 <details>
-<summary><strong>config</strong> (78 exports)</summary>
+<summary><strong>config</strong> (79 exports)</summary>
 
 ```python
 from praisonaiagents import AUTONOMY_PRESETS, ArrayMode, AutonomyLevel, CACHING_PRESETS, CONTEXT_PRESETS, CachingConfig, ChunkingStrategy, ConfigValidationError, DefaultsConfig, EXECUTION_PRESETS...
@@ -757,7 +759,7 @@ from praisonaiagents import AgentFlow, If, Include, Loop, MAX_NESTING_DEPTH, Par
 **Path:** `src/praisonai-ts/src`
 
 <details>
-<summary><strong>agent</strong> (240 exports)</summary>
+<summary><strong>agent</strong> (244 exports)</summary>
 
 ```typescript
 import { AGENT_RUN_STATUSES, Agent, AgentAnswerEvent, AgentAnswerOptions, AgentAsTool, AgentChatCallOptions, AgentChatOptions, AgentCostSummary, AgentEvent, AgentExecuteTask... } from 'praisonai';
@@ -766,7 +768,7 @@ import { AGENT_RUN_STATUSES, Agent, AgentAnswerEvent, AgentAnswerOptions, AgentA
 </details>
 
 <details>
-<summary><strong>ai</strong> (168 exports)</summary>
+<summary><strong>ai</strong> (173 exports)</summary>
 
 ```typescript
 import { AIAgentStep, AIEmbedManyResult, AIEmbedOptions, AIEmbedResult, AIFilePart, AIGenerateImageOptions, AIGenerateImageResult, AIGenerateObjectOptions, AIGenerateObjectResult, AIGenerateTextOptions... } from 'praisonai';
@@ -919,7 +921,7 @@ import { AgentApp, AgentAppConfig, AgentAppOptions, AgentAppProtocol, AgentOS, A
 </details>
 
 <details>
-<summary><strong>other</strong> (584 exports)</summary>
+<summary><strong>other</strong> (600 exports)</summary>
 
 ```typescript
 import { A2UI, A2UIAdapter, A2UINotInstalledError, A2UISystemPromptOptions, A2UIToolResultProtocol, A2UI_MIME_TYPE, AGENT_ERROR_KINDS, ARITY, AUTONOMY_PRESETS, ActionRecord... } from 'praisonai';
@@ -1009,10 +1011,10 @@ import { AdapterBackendNotAvailableError, AdapterClass, AdapterCreationError, Ad
 </details>
 
 <details>
-<summary><strong>workflows</strong> (66 exports)</summary>
+<summary><strong>workflows</strong> (75 exports)</summary>
 
 ```typescript
-import { AgentFlow, AgentFlowConfig, AgentFlowRunOptions, AgentLikeStep, DEFAULT_MAX_PARALLEL_WORKERS, FlowEvent, FlowEventSource, FlowHistoryEntry, FlowResult, FlowStep... } from 'praisonai';
+import { AgentFlow, AgentFlowConfig, AgentFlowRunOptions, AgentLikeStep, DEFAULT_MAX_PARALLEL_WORKERS, FileStepCache, FlowEvent, FlowEventSource, FlowHistoryEntry, FlowPause... } from 'praisonai';
 ```
 
 </details>

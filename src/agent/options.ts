@@ -55,6 +55,8 @@ export interface AgentOptions {
   /**
    * What the agent can call: a list of plain functions, `tool({ ... })`, AI SDK tools, `MCP` connections or OpenAI tool
    * definitions; or a named set of tool objects, `{ weather: tool({ ... }) }`. Default: none. Anything else throws.
+   * The model learns the inputs of a plain function from its parameter names. Minified code loses them, and so does
+   * React Native: use `tool({ name, description, parameters, execute })` there.
    */
   tools?: AgentTools;
   /** How much the model thinks before it answers. `'off'` is as little as it allows. Default: the model's own. A model that cannot reason ignores it. */
@@ -93,7 +95,8 @@ export interface AgentOptions {
   auth?: string;
   /**
    * Try again after rate limits, server errors and lost connections, with growing pauses: `true` (3 times, starting at
-   * 5 seconds) or settings. Default: the model client tries three times, quickly.
+   * 5 seconds) or settings. An answer that broke off is asked for again unless a part of it was shown.
+   * Default: the model client tries three times, quickly.
    */
   retry?: boolean | AgentRetryConfig;
 
@@ -106,6 +109,11 @@ export interface AgentOptions {
   maxIterations?: number;
   /** Tool calls that run in one round. The model is told that the others did not run. Default: 10. */
   maxToolCallsPerTurn?: number;
+  /**
+   * An answer that the output token limit cut off is asked for further, and the parts are put together: `true` (at most 3
+   * more requests, each with its own limit), `false`, or how many. Not for an answer that has to fit a schema. Default: `true`.
+   */
+  outputContinuation?: boolean | number;
   /**
    * Seconds one run may take, with its model calls, retries, tools and handoffs. Then it throws a `ModelAnswerError`
    * with the code `TIME_LIMIT`, and `lastStopReason` is `'timeout'`. Default, and for `0`: no limit.
@@ -137,6 +145,18 @@ export interface AgentOptions {
   autoPersist?: boolean;
   /** Saved messages to load at most. Default: 100. */
   historyLimit?: number;
+  /**
+   * Write each step of a run to a file before it is acted on, so that `resumeRunId` can go on with it after a crash.
+   * The file holds the prompt, the tool arguments, the tool results and the answer as they are, also keys and passwords,
+   * until `new RunJournal().deleteEndedRuns()` removes them. `agent.lastDurableRunId` is the id of the latest run (none after an answer from the `cache`), set before
+   * the model is asked, and `(await journal.runMeta(id)).answer` its answer, also when the program was killed before it
+   * could use it. An agent that works for a tool or a handoff of this one writes no run of its own. Give the agent
+   * a `name`, by which a new process knows its runs. With `planning` or iterative `autonomy` each step is a run of its own,
+   * and `resumeRunId` does not work. Needs Node.js 22.13, or the package `better-sqlite3`. Default: `false`.
+   */
+  durable?: boolean;
+  /** The file of `durable`, which {@link RunJournal} reads. Default: `~/.praisonai/runs/journal.db`. */
+  journalPath?: string;
   /** Id of the run in the `db` and in traces. Given one, all turns count as one run. Default: a new id for the agent, or for each turn with a `db`. */
   runId?: string;
   /**
@@ -160,7 +180,8 @@ export interface AgentOptions {
   cacheTTL?: number;
   /**
    * Learn from conversations: `true` or `'agentic'` stores what was learned, `'propose'` queues it for your review; or
-   * settings, which need a `mode`. Kept under the agent's `name`. Default: off.
+   * settings, which need a `mode`. Kept under the agent's `name`, for each `userId` of `memory` on its own;
+   * `scope: 'shared'` shares it between the users, and all of a `storePath` or database. Default: off.
    */
   learn?: boolean | 'agentic' | 'propose' | (string & {}) | Record<string, unknown>;
 
@@ -203,6 +224,23 @@ export interface AgentOptions {
    * Where nobody can be asked, `true` refuses every call.
    */
   approval?: boolean | ApprovalManager;
+  /**
+   * What a run does while a person decides about a tool, because of `approval`, `autonomy` or the `approval` of the tool:
+   * `'wait'` asks and waits, and no answer is a no. `'suspend'` ends the run there, so that the program may stop, and it
+   * goes on when there is an answer, minutes or weeks later. It needs `durable`, and nobody is asked: `start()` throws a
+   * {@link RunSuspendedError}, or gives `reason: 'suspended'` with `returnOutcome`, with the open questions. The rules of
+   * an `ApprovalManager` still decide by themselves, but not its handlers or a backend. An agent that is a tool or a
+   * handoff of another one can wait too, when both have `'suspend'`. Default: `'wait'`.
+   *
+   * @example
+   * const agent = new Agent({ name: 'Shop', tools: [pay], approval: true, durable: true, onApproval: 'suspend' });
+   * const run = await agent.start(task, { returnOutcome: true });
+   * if (run.reason === 'suspended') await askTheManager(run.runId, run.pendingApprovals);
+   * // On Monday, in any process:
+   * await agent.resolveApproval(runId, approval.id, { approved: true });
+   * await agent.start(task, { resumeRunId: runId });
+   */
+  onApproval?: 'wait' | 'suspend';
   /**
    * How much it may do alone: `'suggest'` (or `true`) asks before every tool call, `'auto_edit'` lets reads and file
    * edits through, `'full_auto'` never asks. Default: off, and tools run without asking.
@@ -288,7 +326,10 @@ export interface AgentOptions {
   runtime?: boolean | string | Record<string, unknown> | AgentRuntimeProtocol | RuntimeConfig;
   /** Where the whole agent runs, model calls and tools included: a registered managed runtime, or its name. Default: here. */
   runOn?: string | ManagedBackendLike | Record<string, unknown>;
-  /** Where only the tools run: a registered place, or its name. Default: in this process. */
+  /**
+   * Where only the tools run: a registered place, or its name. The SDK's tools for commands, files and code work there;
+   * your own need a command for it. Default: in this process.
+   */
   toolsRunOn?: string | ToolPlaceLike | Record<string, unknown>;
   /** The managed runtime itself, as an object; `runOn` also takes a name. Default: none. */
   backend?: unknown;
@@ -338,6 +379,33 @@ export interface RunOptions {
   taskDescription?: string;
   /** Id of the task, for hooks and `getTaskContext()`. Default: none. */
   taskId?: string;
+  /**
+   * Go on with a `durable` run that was cut off, for example by a crash, instead of starting a new one. The prompt has to
+   * be the one of that run. A tool that had finished does not run again. One that was at work runs again only when it is
+   * a `tool({ restartSafe: true })`, or says nothing and its name begins with `get`, `read`, `list` or `search` and has no
+   * word such as `update`; else the model is told that it may have done its work.
+   *
+   * The journal has this run only. The turns before it come from the `sessionId`, also with a `db`: without it the model
+   * answers a second turn as if it were the first. Pictures are not in the journal either: a run that had some is only
+   * resumed with as many `attachments`. Give the other options of the call again, such as `tools` and `output`.
+   * `maxBudget` counts from zero. A run that was cancelled or ran out of time has ended and cannot go on. Do not go on with
+   * a run that a Python program is still working on: Python does not see that it is taken. Turns `durable` on for this call.
+   * A run that ended at an approval, with `onApproval: 'suspend'`, goes on in the same way. Default: none.
+   *
+   * @example
+   * const journal = new RunJournal();
+   * for (const id of await journal.interruptedRuns()) {
+   *   const run = await journal.runMeta(id);
+   *   // An error that stays would cost money at every start.
+   *   if (run?.agent !== agent.name || run.attempts >= 3) continue;
+   *   try {
+   *     await agent.start(run.task, { resumeRunId: id });
+   *   } catch (error) {
+   *     console.error(id, error); // the next one has its turn
+   *   }
+   * }
+   */
+  resumeRunId?: string;
   /** Settings for the managed runtime of `runOn` or `backend`. Default: none; without one nothing reads it. */
   config?: Record<string, unknown>;
   /** `true` gives a `RunOutcome` in place of the answer. For `run()`, `start()` and `chat()`: see {@link AgentRunOptions}. */
@@ -419,6 +487,9 @@ export interface AgentRetryConfig {
   maxDelay?: number;
   /** Random part of each pause, from 0 to 1. Default: 0.5. */
   jitterRatio?: number;
-  /** Whether to try again after this error. Default: 408, 409, 429, 5xx and lost connections, unless the account is out of credit. */
+  /**
+   * Whether to try again after this error. Default: 408, 409, 429, 5xx, lost connections and
+   * answers that broke off, unless the account is out of credit. An answer that was shown in part is never asked for again.
+   */
   shouldRetry?: (error: unknown) => boolean;
 }

@@ -4,14 +4,18 @@ import { getEnv, isOpenAIHost } from './openaiClientOptions';
 /** The start of the model names that belong to one provider. */
 const FAMILIES: readonly [RegExp, string][] = [
   [/^(gpt-|o[134]|text-|davinci|curie|babbage|ada)/, 'openai'],
-  [/^claude-/, 'anthropic'],
-  [/^(gemini-|palm-|bison)/, 'google'],
+  [/^claude/, 'anthropic'],
+  [/^(gemini|palm-|bison)/, 'google'],
   [/^(mistral-|mixtral-|codestral)/, 'mistral'],
   [/^command-/, 'cohere'],
-  [/^deepseek-/, 'deepseek'],
+  [/^deepseek/, 'deepseek'],
   [/^llama-|groq/, 'groq'],
   [/^grok-/, 'xai'],
 ];
+
+/** Whether `providerId` is one of these vendors, whose servers may speak another protocol than OpenAI's. */
+export const isVendor = (providerId: string): boolean =>
+  ['oai', 'claude', 'gemini'].includes(providerId) || FAMILIES.some(([, id]) => id === providerId);
 
 /** The provider that a name without one, such as `mistral-large-latest`, means. */
 export function inferProviderFromModel(model: string): string | undefined {
