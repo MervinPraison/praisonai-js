@@ -15,12 +15,16 @@ afterEach(async () => {
 });
 const asked = () => server.requests.map(({ body }) => body.model);
 
-it('ModelRouter chooses as in Python', () => {
+it('ModelRouter chooses by difficulty, needs, price and size', () => {
   const router = new ModelRouter();
   expect(router.selectModel('What is 2+2?')).toBe('gpt-6-luna');
   expect(router.selectModel('Refactor this code')).toBe('deepseek/deepseek-flash');
   expect(router.selectModel('Refactor this code', { requiredCapabilities: ['vision'] })).toBe('gemini/gemini-3.8-flash');
-  expect(router.selectModel('Prove the theorem', { budgetConscious: false, contextSize: 1500000 })).toBe('gemini/gemini-3.8-flash');
+  expect(router.selectModel('Prove the theorem', { budgetConscious: false, contextSize: 1040000 })).toBe('gemini/gemini-3.8-flash');
+  expect(router.selectModel('Prove the theorem', { budgetConscious: false, contextSize: 300000 })).toBe('claude-sonnet-5-5');
+  expect(router.selectModel('Prove the theorem', { contextSize: 300000, allowedModels: ['claude-opus-5-5'] })).toBe('claude-opus-5-5');
+  // Longer than any model takes: the default model, as for every task without a match.
+  expect(router.selectModel('Prove the theorem', { contextSize: 1500000 })).toBe('gpt-6-luna');
   expect(new ModelRouter({ preferredProviders: ['anthropic'] }).selectModel('Explain rain')).toBe('claude-haiku-4-5-20251001');
   expect(new ModelRouter({ costThreshold: 0, defaultModel: 'mine' }).selectModel('Explain rain')).toBe('mine');
   // gpt-4o ends in January 2027: a model that stays does the hard work of those who have OpenAI only.
@@ -30,6 +34,42 @@ it('ModelRouter chooses as in Python', () => {
   expect(router.selectModel('Prove the theorem', { allowedModels: ['gpt-6-luna', 'openai/gpt-4o'] })).toBe('openai/gpt-4o');
   expect(() => router.selectModel('hi', { allowedModels: ['x', 'y'] })).toThrow('needs a profile');
   expect(router.estimateCost('openai/gpt-4o', 2000)).toBeCloseTo(0.0125);
+});
+
+it('never auto-selects retiring gpt-4o or gpt-4o-mini, while still allowing them when explicitly named', async () => {
+  const tasks = [
+    'What is 2+2?',
+    'Summarize this article',
+    'Implement and debug a parser',
+    'Deep dive research and system design',
+  ];
+  for (const preferredProviders of [undefined, ['openai']]) {
+    const router = new ModelRouter({ preferredProviders });
+    for (const task of tasks) {
+      for (const budgetConscious of [true, false]) {
+        const chosen = router.selectModel(task, { budgetConscious });
+        expect(['gpt-4o', 'gpt-4o-mini']).not.toContain(chosen);
+      }
+    }
+  }
+  // Even if a pool contains only retiring profiles with autoSelect: false, auto-selection falls back instead of picking them.
+  const retiringOnly = new ModelRouter({
+    models: new ModelRouter().models.filter(({ name }) => name === 'gpt-4o' || name === 'gpt-4o-mini'),
+    defaultModel: 'gpt-6-luna',
+  });
+  expect(retiringOnly.selectModel('What is 2+2?')).toBe('gpt-6-luna');
+  expect(retiringOnly.selectModel('Refactor this code')).toBe('gpt-6-luna');
+  // Explicit naming still resolves and selects them.
+  expect(retiringOnly.selectModel('What is 2+2?', { allowedModels: ['gpt-4o-mini'] })).toBe('gpt-4o-mini');
+  expect(retiringOnly.selectModel('Refactor this code', { allowedModels: ['gpt-4o'] })).toBe('gpt-4o');
+  // RouterAgent without an explicit `models` list never auto-selects retiring models either.
+  process.env.OPENAI_API_KEY = 'k';
+  for (const routingStrategy of ['auto', 'cost-optimized', 'performance-optimized'] as const) {
+    const agent = new RouterAgent({ routingStrategy });
+    for (const task of tasks) {
+      expect(['gpt-4o', 'gpt-4o-mini']).not.toContain(await agent.selectModel(task));
+    }
+  }
 });
 
 it('answers easy questions with the cheap model and hard ones with the strong one', async () => {

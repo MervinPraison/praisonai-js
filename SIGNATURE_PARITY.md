@@ -38,16 +38,16 @@ This complements `PARITY.md`, which only tracks whether an export exists.
 | `EscalationPipeline.__init__` | 5 | 3 | 2 | 0 | 0 | 0 | 0 | 0 | 5 / 10 |
 | `ToolsetRegistry.register_toolset` | 5 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 5 |
 | `PraisonAIError.__init__` | 6 | 2 | 4 | 0 | 0 | 0 | 1 | 1 | 1 / 7 |
-| `FileTracker.__init__` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 / 1 |
+| `FileTracker.__init__` | 2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 / 2 |
 | `Knowledge.__init__` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 2 |
-| **Total (17 surfaces)** | 229 | 124 | 94 | 8 | 2 | 1 | 28 | 29 | 109 / 346 |
+| **Total (17 surfaces)** | 230 | 125 | 94 | 8 | 2 | 1 | 28 | 29 | 109 / 347 |
 
 ## Surfaces
 
 ### `Agent.__init__`
 
-- Python: `src/praisonai-agents/praisonaiagents/agent/agent.py:700`
-- TypeScript: `src/praisonai-ts/src/agent/options.ts:39` (ctor `src/praisonai-ts/src/agent/simple.ts:708`)
+- Python: `src/praisonai-agents/praisonaiagents/agent/agent.py:760`
+- TypeScript: `src/praisonai-ts/src/agent/options.ts:39` (ctor `src/praisonai-ts/src/agent/simple.ts:709`)
 - Counts: 42 python params: 30 exact, 8 camelCase, 2 alias, 2 flattened, 0 missing; 7 mismatches; 7 waived; 20 TS-only of 69
 
 | Python param | Kind | Py default | Py type | Match | TS name | TS default | TS type | Status |
@@ -99,7 +99,7 @@ TS-only members: `config`, `outputSchema`?, `outputSchemaName`?, `verbose`?, `st
 
 ### `AgentTeam.__init__`
 
-- Python: `src/praisonai-agents/praisonaiagents/agents/agents.py:956`
+- Python: `src/praisonai-agents/praisonaiagents/agents/agents.py:957`
 - TypeScript: `src/praisonai-ts/src/agent/team.ts:125` (ctor `src/praisonai-ts/src/agent/team.ts:534`)
 - Python aliases: PraisonAIAgents, Agents
 - Counts: 24 python params: 20 exact, 4 camelCase, 0 alias, 0 flattened, 0 missing; 1 mismatches; 1 waived; 5 TS-only of 29
@@ -209,8 +209,8 @@ TS-only members: `expectedOutput`?, `dependencies`?
 
 ### `Agent.start`
 
-- Python: `src/praisonai-agents/praisonaiagents/agent/execution_mixin.py:1299`
-- TypeScript: `src/praisonai-ts/src/agent/simple.ts:1849`
+- Python: `src/praisonai-agents/praisonaiagents/agent/execution_mixin.py:1326`
+- TypeScript: `src/praisonai-ts/src/agent/simple.ts:1850`
 - Counts: 1 python params: 1 exact, 0 camelCase, 0 alias, 0 flattened, 0 missing; 0 mismatches; 0 waived; 23 TS-only of 24
 
 | Python param | Kind | Py default | Py type | Match | TS name | TS default | TS type | Status |
@@ -221,8 +221,8 @@ TS-only members: `previousResult`?, `onToken`?, `signal`?, `onEvent`?, `options`
 
 ### `Agent.chat`
 
-- Python: `src/praisonai-agents/praisonaiagents/agent/chat_mixin.py:5765`
-- TypeScript: `src/praisonai-ts/src/agent/simple.ts:2837`
+- Python: `src/praisonai-agents/praisonaiagents/agent/chat_mixin.py:5919`
+- TypeScript: `src/praisonai-ts/src/agent/simple.ts:2847`
 - Counts: 17 python params: 7 exact, 9 camelCase, 1 alias, 0 flattened, 0 missing; 0 mismatches; 0 waived; 5 TS-only of 22
 
 | Python param | Kind | Py default | Py type | Match | TS name | TS default | TS type | Status |
@@ -249,7 +249,7 @@ TS-only members: `previousResult`?, `options`?, `output`?, `resumeRunId`?, `retu
 
 ### `AgentTeam.start`
 
-- Python: `src/praisonai-agents/praisonaiagents/agents/agents.py:3169`
+- Python: `src/praisonai-agents/praisonaiagents/agents/agents.py:3190`
 - TypeScript: `src/praisonai-ts/src/agent/team.ts:1660`
 - Counts: 3 python params: 2 exact, 1 camelCase, 0 alias, 0 flattened, 0 missing; 0 mismatches; 0 waived; 5 TS-only of 8
 
@@ -263,7 +263,7 @@ TS-only members: `options`?, `returnResult`?, `signal`?, `rerun`?, `resumeRunId`
 
 ### `Handoff.__init__`
 
-- Python: `src/praisonai-agents/praisonaiagents/agent/handoff.py:636`
+- Python: `src/praisonai-agents/praisonaiagents/agent/handoff.py:642`
 - TypeScript: `src/praisonai-ts/src/agent/handoff.ts:525` (ctor `src/praisonai-ts/src/agent/handoff.ts:770`)
 - Counts: 7 python params: 2 exact, 2 camelCase, 3 alias, 0 flattened, 0 missing; 2 mismatches; 2 waived; 14 TS-only of 22
 
@@ -281,7 +281,7 @@ TS-only members: `condition`?, `output`?, `contextPolicy`?, `maxContextTokens`?,
 
 ### `LLM.__init__`
 
-- Python: `src/praisonai-agents/praisonaiagents/llm/llm.py:974`
+- Python: `src/praisonai-agents/praisonaiagents/llm/llm.py:1075`
 - TypeScript: `src/praisonai-ts/src/llm/index.ts:200` (ctor `src/praisonai-ts/src/llm/index.ts:392`)
 - Counts: 26 python params: 8 exact, 16 camelCase, 1 alias, 0 flattened, 1 missing; 1 mismatches; 2 waived; 3 TS-only of 28
 
@@ -337,7 +337,7 @@ TS-only members: `config`?, `id`?, `parent`?, `db`?, `ttl`?
 ### `tool()`
 
 - Python: `src/praisonai-agents/praisonaiagents/tools/decorator.py:274`
-- TypeScript: `src/praisonai-ts/src/tools/decorator.ts:64` (ctor `src/praisonai-ts/src/tools/decorator.ts:272`)
+- TypeScript: `src/praisonai-ts/src/tools/decorator.ts:64` (ctor `src/praisonai-ts/src/tools/decorator.ts:290`)
 - Counts: 13 python params: 5 exact, 7 camelCase, 1 alias, 0 flattened, 0 missing; 3 mismatches; 3 waived; 4 TS-only of 17
 
 | Python param | Kind | Py default | Py type | Match | TS name | TS default | TS type | Status |
@@ -438,13 +438,14 @@ TS-only members: `options`?
 
 ### `FileTracker.__init__`
 
-- Python: `src/praisonai-agents/praisonaiagents/knowledge/indexing.py:383`
-- TypeScript: `src/praisonai-ts/src/knowledge/indexing.ts:627`
-- Counts: 1 python params: 0 exact, 1 camelCase, 0 alias, 0 flattened, 0 missing; 0 mismatches; 0 waived; 0 TS-only of 1
+- Python: `src/praisonai-agents/praisonaiagents/knowledge/indexing.py:395`
+- TypeScript: `src/praisonai-ts/src/knowledge/indexing.ts:613`
+- Counts: 2 python params: 1 exact, 1 camelCase, 0 alias, 0 flattened, 0 missing; 0 mismatches; 0 waived; 0 TS-only of 2
 
 | Python param | Kind | Py default | Py type | Match | TS name | TS default | TS type | Status |
 |---|---|---|---|---|---|---|---|---|
 | `state_file` | positional | null | `Optional[str]` | camelCase | `stateFile` | null | `string \| null` | ok |
+| `root` | positional | null | `Optional[str]` | exact | `root` | null | `string \| null` | ok |
 
 TS-only members: none
 
