@@ -283,6 +283,48 @@ describe('AgentOS sessions', () => {
     expect((await chat('x', 42)).body.session_id).toBe(42);
   });
 
+  describe('a class with #private members', () => {
+    class Greeter extends Agent {
+      #greeting = 'Hello';
+      #turns = 0;
+      async chat(prompt: any, ...rest: any[]): Promise<any> {
+        return `${this.#greeting} ${++this.#turns}: ${await (super.chat as any)(prompt, ...rest)}`;
+      }
+    }
+    const make = () => new Greeter({ name: 'greeter', instructions: 'Help.', llm: 'gpt-6-luna', apiKey: 'dummy', baseURL, stream: false, verbose: false } as any);
+
+    it('is made by a function for each conversation', async () => {
+      const chat = await serve([make]);
+      expect((await chat('alice one', 'alice')).body).toEqual({ response: 'Hello 1: re: alice one', agent_name: 'greeter', session_id: 'alice' });
+      expect((await chat('bob one', 'bob')).body.response).toBe('Hello 1: re: bob one');
+      expect((await chat('alice two', 'alice')).body.response).toBe('Hello 2: re: alice two');
+      expect(texts(calls[2])[0]).toBe('alice one');
+      expect(texts(calls[1])).toEqual(['bob one']);
+      expect((await chat('alone')).body.response).toBe('Hello 1: re: alone');
+      expect(texts(calls[3])).toEqual(['alone']);
+    });
+
+    it('says what to do when it is given as an object', async () => {
+      const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const reply = await (await serve([make()]))('hi', 's').finally(() => errors.mockRestore());
+      expect(reply.status).toBe(500);
+      expect(reply.body.error).toContain('#private members of the class Greeter');
+      expect(reply.body.error).toContain('agents: [() => new Greeter()]');
+    });
+  });
+
+  it('a function may make any object with chat(), one for each conversation', async () => {
+    const make = () => { let turns = 0; return { name: 'counter', chat: async () => `turn ${++turns}` }; };
+    const chat = await serve([make]);
+    await chat('x', 'alice');
+    expect((await chat('x', 'alice')).body.response).toBe('turn 2');
+    expect((await chat('x', 'bob')).body.response).toBe('turn 1');
+  });
+
+  it('refuses a function that makes no agent', () => {
+    expect(() => new AgentOS({ agents: [async () => newAgent()] })).toThrow('must return an agent');
+  });
+
   it('serves an object that only has chat() as it is', async () => {
     const chat = await serve([{ name: 'plain', chat: async (m: string) => `plain ${m}` }]);
     expect((await chat('hi', 's')).body.response).toBe('plain hi');

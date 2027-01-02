@@ -8,7 +8,7 @@ import { SkillManager, createSkillManager, Skill } from '../../skills';
 import { outputJson, formatSuccess, formatError } from '../output/json';
 import * as pretty from '../output/pretty';
 import { EXIT_CODES } from '../spec/cli-spec';
-import { ERROR_CODES, exitWithError, handleCommandError } from '../output/errors';
+import { ERROR_CODES, exitMissingArg, exitWithError, handleCommandError } from '../output/errors';
 import { printCommandHelp } from '../output/help';
 
 export interface SkillsOptions {
@@ -122,12 +122,7 @@ async function discoverSkills(manager: SkillManager, args: string[], outputForma
 async function validateSkill(manager: SkillManager, args: string[], outputFormat: string): Promise<void> {
   const skillPath = args[0];
   if (!skillPath) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.MISSING_ARG, 'Please provide a skill path'));
-    } else {
-      await pretty.error('Please provide a skill path');
-    }
-    process.exit(EXIT_CODES.INVALID_ARGUMENTS);
+    return exitMissingArg(outputFormat, 'Please provide a skill path');
   }
 
   try {
@@ -167,22 +162,12 @@ async function validateSkill(manager: SkillManager, args: string[], outputFormat
 async function skillInfo(manager: SkillManager, args: string[], outputFormat: string): Promise<void> {
   const skillName = args[0];
   if (!skillName) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.MISSING_ARG, 'Please provide a skill name'));
-    } else {
-      await pretty.error('Please provide a skill name');
-    }
-    process.exit(EXIT_CODES.INVALID_ARGUMENTS);
+    return exitMissingArg(outputFormat, 'Please provide a skill name');
   }
 
   const skill = manager.get(skillName);
   if (!skill) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.UNKNOWN, `Skill not found: ${skillName}`));
-    } else {
-      await pretty.error(`Skill not found: ${skillName}`);
-    }
-    process.exit(EXIT_CODES.RUNTIME_ERROR);
+    return exitWithError(outputFormat, `Skill not found: ${skillName}`);
   }
 
   if (outputFormat === 'json') {

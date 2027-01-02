@@ -45,6 +45,15 @@ export async function execute(args: string[], options: DbOptions): Promise<void>
   }
 }
 
+async function openAdapter(dbUrl: string) {
+  const { db } = await import('../../db');
+  const adapter = db(dbUrl);
+  // Support both initialize() and connect() for different adapters
+  if (typeof (adapter as any).initialize === 'function') await (adapter as any).initialize();
+  else if (typeof adapter.connect === 'function') await adapter.connect();
+  return adapter;
+}
+
 async function connectDb(args: string[], options: DbOptions, outputFormat: string): Promise<void> {
   const dbUrl = args[0];
 
@@ -66,16 +75,8 @@ async function connectDb(args: string[], options: DbOptions, outputFormat: strin
   }
 
   try {
-    const { db } = await import('../../db');
-    const adapter = db(dbUrl);
-
     const startTime = Date.now();
-    // Support both initialize() and connect() for different adapters
-    if (typeof (adapter as any).initialize === 'function') {
-      await (adapter as any).initialize();
-    } else if (typeof adapter.connect === 'function') {
-      await adapter.connect();
-    }
+    await openAdapter(dbUrl);
     const latency = Date.now() - startTime;
 
     if (outputFormat === 'json') {
@@ -101,16 +102,8 @@ async function testDb(args: string[], options: DbOptions, outputFormat: string):
   }
 
   try {
-    const { db } = await import('../../db');
-    const adapter = db(dbUrl);
-
     const startTime = Date.now();
-    // Support both initialize() and connect() for different adapters
-    if (typeof (adapter as any).initialize === 'function') {
-      await (adapter as any).initialize();
-    } else if (typeof adapter.connect === 'function') {
-      await adapter.connect();
-    }
+    const adapter = await openAdapter(dbUrl);
 
     // Every step must work, and the message must come back as it was saved.
     const sessionId = `test_${randomUUID()}`;
@@ -147,12 +140,7 @@ async function testDb(args: string[], options: DbOptions, outputFormat: string):
       await pretty.plain('  ✓ Delete session');
     }
   } catch (error: any) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.UNKNOWN, `Test failed: ${error.message}`));
-    } else {
-      await pretty.error(`Test failed: ${error.message}`);
-    }
-    process.exit(EXIT_CODES.RUNTIME_ERROR);
+    return exitWithError(outputFormat, `Test failed: ${error.message}`);
   }
 }
 

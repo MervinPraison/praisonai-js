@@ -9,7 +9,7 @@
  * a limit does none of this.
  */
 import type { ContextManager } from '../../context/manager';
-import type { DbMessage } from '../../db/types';
+import type { DbAdapter, DbMessage } from '../../db/types';
 import type { AskForSummary } from './conversation-summary';
 import type { Message, TurnTranscript } from './turn-transcript';
 
@@ -94,6 +94,28 @@ function wholeRuns(rows: readonly DbMessage[]): readonly DbMessage[] {
     const run = runOf(row);
     return !run || (byId.get(row.id) === row && byId.has(`${run}:answer`));
   });
+}
+
+/**
+ * `metadata` of the rows of a turn that ran in a branch or an item of a workflow.
+ * They are kept as a record: the agent's own chat never had them.
+ */
+export const BRANCH_ROW = /* @__PURE__ */ Object.freeze({ branch: true });
+
+/**
+ * The last `limit` rows of the agent's own chat; what 0 means is up to the store. A store counts
+ * branch rows as well, so it is asked for more until there are enough, or no more.
+ */
+export async function readOwnChat(
+  db: Pick<DbAdapter, 'getMessages'>, sessionId: string, limit: number,
+): Promise<{ rows: DbMessage[]; limited: boolean }> {
+  for (let asked = limit; ; asked *= 2) {
+    const all = await db.getMessages(sessionId, asked);
+    const own = all.filter((row) => row.metadata?.branch !== true);
+    if (!(limit > 0)) return { rows: own, limited: false };
+    if (own.length >= limit) return { rows: own.slice(own.length - limit), limited: true };
+    if (all.length < asked) return { rows: own, limited: false };
+  }
 }
 
 /**

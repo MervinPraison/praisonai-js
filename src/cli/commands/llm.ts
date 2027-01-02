@@ -43,6 +43,22 @@ const LLM_EXIT_CODES = {
   TIMEOUT: 6,
 } as const;
 
+async function exitLLM(
+  outputFormat: string,
+  code: string,
+  jsonMessage: string,
+  exitCode: number,
+  textMessage = jsonMessage,
+  hint?: () => void | Promise<void>
+): Promise<never> {
+  if (outputFormat === 'json') outputJson(formatError(code, jsonMessage));
+  else {
+    await pretty.error(textMessage);
+    await hint?.();
+  }
+  process.exit(exitCode);
+}
+
 /** Common models per provider (not exhaustive) */
 const COMMON_MODELS: Record<string, string[]> = {
   openai: ['gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-terra'],
@@ -91,13 +107,10 @@ export async function execute(args: string[], options: LLMOptions): Promise<void
       await helpCommand(outputFormat);
       break;
     default:
-      if (outputFormat === 'json') {
-        outputJson(formatError(ERROR_CODES.INVALID_ARGS, `Unknown subcommand: ${subcommand}`));
-      } else {
-        await pretty.error(`Unknown subcommand: ${subcommand}`);
-        await pretty.info('Available subcommands: providers, test, validate, run, models, config, trace, tools, json');
-      }
-      process.exit(LLM_EXIT_CODES.INVALID_ARGS);
+      return exitLLM(
+        outputFormat, ERROR_CODES.INVALID_ARGS, `Unknown subcommand: ${subcommand}`, LLM_EXIT_CODES.INVALID_ARGS,
+        undefined, () => pretty.info('Available subcommands: providers, test, validate, run, models, config, trace, tools, json')
+      );
   }
 }
 
@@ -176,14 +189,10 @@ async function testCommand(args: string[], options: LLMOptions, outputFormat: st
   const providerId = args[0] || options.provider;
 
   if (!providerId) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.MISSING_ARG, 'Provider ID required'));
-    } else {
-      await pretty.error('Provider ID required. Usage: llm test <provider>');
-      await pretty.dim('  Example: praisonai-ts llm test openai');
-    }
-    process.exit(LLM_EXIT_CODES.INVALID_ARGS);
-    return;
+    return exitLLM(
+      outputFormat, ERROR_CODES.MISSING_ARG, 'Provider ID required', LLM_EXIT_CODES.INVALID_ARGS,
+      'Provider ID required. Usage: llm test <provider>', () => pretty.dim('  Example: praisonai-ts llm test openai')
+    );
   }
 
   try {
@@ -197,34 +206,18 @@ async function testCommand(args: string[], options: LLMOptions, outputFormat: st
 
     // Check if provider is supported
     if (!isProviderSupported(providerId)) {
-      if (outputFormat === 'json') {
-        outputJson(formatError('PROVIDER_NOT_FOUND', `Provider '${providerId}' is not supported`));
-      } else {
-        await pretty.error(`Provider '${providerId}' is not supported`);
-      }
-      process.exit(LLM_EXIT_CODES.PROVIDER_NOT_FOUND);
-      return;
+      return exitLLM(outputFormat, 'PROVIDER_NOT_FOUND', `Provider '${providerId}' is not supported`, LLM_EXIT_CODES.PROVIDER_NOT_FOUND);
     }
 
-    const refuse = async (code: string, message: string): Promise<never> => {
-      if (outputFormat === 'json') outputJson(formatError(code, message));
-      else await pretty.error(message);
-      return process.exit(LLM_EXIT_CODES.INVALID_ARGS);
-    };
+    const refuse = (code: string, message: string): Promise<never> =>
+      exitLLM(outputFormat, code, message, LLM_EXIT_CODES.INVALID_ARGS);
     const provider = resolveProviderAlias(providerId.toLowerCase());
     const noChat = whyNoChat(provider);
     if (noChat) return refuse(ERROR_CODES.INVALID_ARGS, noChat);
 
     // Check API key
     if (!validateProviderApiKey(providerId)) {
-      const msg = getMissingApiKeyMessage(providerId);
-      if (outputFormat === 'json') {
-        outputJson(formatError('AUTH_ERROR', msg));
-      } else {
-        await pretty.error(msg);
-      }
-      process.exit(LLM_EXIT_CODES.AUTH_ERROR);
-      return;
+      return exitLLM(outputFormat, 'AUTH_ERROR', getMissingApiKeyMessage(providerId), LLM_EXIT_CODES.AUTH_ERROR);
     }
 
     // Determine test model based on provider
@@ -292,13 +285,10 @@ async function validateCommand(args: string[], options: LLMOptions, outputFormat
   const providerId = args[0] || options.provider;
 
   if (!providerId) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.MISSING_ARG, 'Provider ID required'));
-    } else {
-      await pretty.error('Provider ID required. Usage: llm validate --provider <id>');
-    }
-    process.exit(LLM_EXIT_CODES.INVALID_ARGS);
-    return;
+    return exitLLM(
+      outputFormat, ERROR_CODES.MISSING_ARG, 'Provider ID required', LLM_EXIT_CODES.INVALID_ARGS,
+      'Provider ID required. Usage: llm validate --provider <id>'
+    );
   }
 
   try {
@@ -398,14 +388,11 @@ async function runCommand(args: string[], options: LLMOptions, outputFormat: str
   const prompt = args.join(' ');
 
   if (!prompt) {
-    if (outputFormat === 'json') {
-      outputJson(formatError(ERROR_CODES.MISSING_ARG, 'Prompt required'));
-    } else {
-      await pretty.error('Prompt required. Usage: llm run "<prompt>" --model <provider/model>');
-      await pretty.dim('  Example: praisonai-ts llm run "Hello!" --model openai/gpt-6-luna');
-    }
-    process.exit(LLM_EXIT_CODES.INVALID_ARGS);
-    return;
+    return exitLLM(
+      outputFormat, ERROR_CODES.MISSING_ARG, 'Prompt required', LLM_EXIT_CODES.INVALID_ARGS,
+      'Prompt required. Usage: llm run "<prompt>" --model <provider/model>',
+      () => pretty.dim('  Example: praisonai-ts llm run "Hello!" --model openai/gpt-6-luna')
+    );
   }
 
   const modelString = resolveConfig(options).model;
@@ -491,9 +478,6 @@ async function runCommand(args: string[], options: LLMOptions, outputFormat: str
 }
 
 /**
- * Handle errors with proper exit codes and formatting
- */
-/**
  * List common models for each provider
  */
 async function modelsCommand(args: string[], options: LLMOptions, outputFormat: string): Promise<void> {
@@ -561,10 +545,10 @@ async function configCommand(args: string[], options: LLMOptions, outputFormat: 
       await pretty.heading('AI SDK Configuration');
 
       await pretty.plain('  Defaults:');
-      await pretty.dim(`    timeout: ${SAFE_DEFAULTS.timeout}ms`);
-      await pretty.dim(`    maxRetries: ${SAFE_DEFAULTS.maxRetries}`);
-      await pretty.dim(`    maxOutputTokens: ${SAFE_DEFAULTS.maxOutputTokens}`);
-      await pretty.dim(`    redactLogs: ${SAFE_DEFAULTS.redactLogs}`);
+      await printDimBlock(`    timeout: ${SAFE_DEFAULTS.timeout}ms
+    maxRetries: ${SAFE_DEFAULTS.maxRetries}
+    maxOutputTokens: ${SAFE_DEFAULTS.maxOutputTokens}
+    redactLogs: ${SAFE_DEFAULTS.redactLogs}`);
 
       await pretty.newline();
       await pretty.plain('  Provider Aliases:');
@@ -610,17 +594,14 @@ async function traceCommand(args: string[], options: LLMOptions, outputFormat: s
       await pretty.info(`Running with model: ${modelString}`);
       await pretty.newline();
       await pretty.plain('  Attribution Context:');
-      await pretty.dim(`    agentId: ${attribution.agentId}`);
-      await pretty.dim(`    runId: ${attribution.runId}`);
-      await pretty.dim(`    traceId: ${attribution.traceId}`);
-      if (attribution.sessionId) {
-        await pretty.dim(`    sessionId: ${attribution.sessionId}`);
-      }
+      await printDimBlock(`    agentId: ${attribution.agentId}
+    runId: ${attribution.runId}
+    traceId: ${attribution.traceId}${attribution.sessionId ? `\n    sessionId: ${attribution.sessionId}` : ''}`);
       await pretty.newline();
       await pretty.plain('  Headers injected:');
-      await pretty.dim(`    X-Agent-Id: ${attribution.agentId}`);
-      await pretty.dim(`    X-Run-Id: ${attribution.runId}`);
-      await pretty.dim(`    X-Trace-Id: ${attribution.traceId}`);
+      await printDimBlock(`    X-Agent-Id: ${attribution.agentId}
+    X-Run-Id: ${attribution.runId}
+    X-Trace-Id: ${attribution.traceId}`);
       await pretty.newline();
     }
 
@@ -658,6 +639,10 @@ async function traceCommand(args: string[], options: LLMOptions, outputFormat: s
   }
 }
 
+async function printDimBlock(text: string): Promise<void> {
+  for (const line of text.split('\n')) await (line ? pretty.dim(line) : pretty.newline());
+}
+
 /**
  * Demo tool calling - shows how tools work with AI SDK
  * Note: AI SDK requires Zod schemas for tools, which requires runtime setup
@@ -673,25 +658,25 @@ async function toolsCommand(args: string[], options: LLMOptions, outputFormat: s
       await pretty.plain('  AI SDK Tool Calling requires Zod schemas.');
       await pretty.newline();
       await pretty.plain('  Example code:');
-      await pretty.dim(`    import { generateText, tool } from 'ai';`);
-      await pretty.dim(`    import { openai } from '@ai-sdk/openai';`);
-      await pretty.dim(`    import { z } from 'zod';`);
-      await pretty.newline();
-      await pretty.dim(`    const tools = {`);
-      await pretty.dim(`      get_weather: tool({`);
-      await pretty.dim(`        description: 'Get weather for a city',`);
-      await pretty.dim(`        inputSchema: z.object({`);
-      await pretty.dim(`          city: z.string().describe('City name'),`);
-      await pretty.dim(`        }),`);
-      await pretty.dim(`      }),`);
-      await pretty.dim(`    };`);
-      await pretty.newline();
-      await pretty.dim(`    const result = await generateText({`);
-      await pretty.dim(`      model: openai('gpt-6-luna'),`);
-      await pretty.dim(`      messages: [{ role: 'user', content: 'Weather in Paris?' }],`);
-      await pretty.dim(`      tools,`);
-      await pretty.dim(`    });`);
-      await pretty.newline();
+      await printDimBlock(`    import { generateText, tool } from 'ai';
+    import { openai } from '@ai-sdk/openai';
+    import { z } from 'zod';
+
+    const tools = {
+      get_weather: tool({
+        description: 'Get weather for a city',
+        inputSchema: z.object({
+          city: z.string().describe('City name'),
+        }),
+      }),
+    };
+
+    const result = await generateText({
+      model: openai('gpt-6-luna'),
+      messages: [{ role: 'user', content: 'Weather in Paris?' }],
+      tools,
+    });
+`);
       await pretty.info('See examples/ai-sdk/tool-calling.ts for a complete example.');
     } else {
       outputJson(formatSuccess({
@@ -746,24 +731,24 @@ async function jsonCommand(args: string[], options: LLMOptions, outputFormat: st
       await pretty.plain('  AI SDK Structured Output requires Zod schemas.');
       await pretty.newline();
       await pretty.plain('  Example code:');
-      await pretty.dim(`    import { generateObject } from 'ai';`);
-      await pretty.dim(`    import { openai } from '@ai-sdk/openai';`);
-      await pretty.dim(`    import { z } from 'zod';`);
-      await pretty.newline();
-      await pretty.dim(`    const schema = z.object({`);
-      await pretty.dim(`      name: z.string(),`);
-      await pretty.dim(`      age: z.number(),`);
-      await pretty.dim(`      city: z.string(),`);
-      await pretty.dim(`    });`);
-      await pretty.newline();
-      await pretty.dim(`    const result = await generateObject({`);
-      await pretty.dim(`      model: openai('gpt-6-luna'),`);
-      await pretty.dim(`      schema,`);
-      await pretty.dim(`      prompt: 'Generate a fictional person profile.',`);
-      await pretty.dim(`    });`);
-      await pretty.newline();
-      await pretty.dim(`    console.log(result.object); // { name: '...', age: 25, city: '...' }`);
-      await pretty.newline();
+      await printDimBlock(`    import { generateObject } from 'ai';
+    import { openai } from '@ai-sdk/openai';
+    import { z } from 'zod';
+
+    const schema = z.object({
+      name: z.string(),
+      age: z.number(),
+      city: z.string(),
+    });
+
+    const result = await generateObject({
+      model: openai('gpt-6-luna'),
+      schema,
+      prompt: 'Generate a fictional person profile.',
+    });
+
+    console.log(result.object); // { name: '...', age: 25, city: '...' }
+`);
       await pretty.info('See examples/ai-sdk/structured-output.ts for a complete example.');
     } else {
       outputJson(formatSuccess({
@@ -819,47 +804,23 @@ async function helpCommand(outputFormat: string): Promise<void> {
   });
 }
 
+const AI_SDK_EXIT_CODES: Record<string, number> = {
+  AUTHENTICATION: LLM_EXIT_CODES.AUTH_ERROR,
+  PROVIDER_NOT_FOUND: LLM_EXIT_CODES.PROVIDER_NOT_FOUND,
+  MODEL_NOT_FOUND: LLM_EXIT_CODES.PROVIDER_NOT_FOUND,
+  NETWORK: LLM_EXIT_CODES.NETWORK_ERROR,
+  TIMEOUT: LLM_EXIT_CODES.TIMEOUT,
+  INVALID_REQUEST: LLM_EXIT_CODES.INVALID_ARGS,
+};
+
 /**
  * Handle errors with proper exit codes and formatting
  */
 async function handleError(error: unknown, outputFormat: string, context: string): Promise<never> {
   const { AISDKError } = await import('../../llm/providers/ai-sdk');
-
-  let exitCode: number = LLM_EXIT_CODES.GENERAL_ERROR;
-  let errorCode = 'UNKNOWN_ERROR';
-  let message = context;
-
-  if (error instanceof AISDKError) {
-    message = `${context}: ${error.message}`;
-    errorCode = error.code;
-
-    switch (error.code) {
-      case 'AUTHENTICATION':
-        exitCode = 3; // AUTH_ERROR
-        break;
-      case 'PROVIDER_NOT_FOUND':
-      case 'MODEL_NOT_FOUND':
-        exitCode = 4; // PROVIDER_NOT_FOUND
-        break;
-      case 'NETWORK':
-        exitCode = 5; // NETWORK_ERROR
-        break;
-      case 'TIMEOUT':
-        exitCode = 6; // TIMEOUT
-        break;
-      case 'INVALID_REQUEST':
-        exitCode = 2; // INVALID_ARGS
-        break;
-    }
-  } else if (error instanceof Error) {
-    message = `${context}: ${error.message}`;
-  }
-
-  if (outputFormat === 'json') {
-    outputJson(formatError(errorCode, message));
-  } else {
-    await pretty.error(message);
-  }
-
-  process.exit(exitCode);
+  const isSDK = error instanceof AISDKError;
+  const exitCode = isSDK ? (AI_SDK_EXIT_CODES[error.code] ?? LLM_EXIT_CODES.GENERAL_ERROR) : LLM_EXIT_CODES.GENERAL_ERROR;
+  const errorCode = isSDK ? error.code : 'UNKNOWN_ERROR';
+  const message = error instanceof Error ? `${context}: ${error.message}` : context;
+  return exitLLM(outputFormat, errorCode, message, exitCode);
 }

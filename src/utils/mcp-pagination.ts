@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { MCPTool } from '../tools/mcpSse';
 import { timerDelay } from './timers';
 
 /** Progress from the server starts the time limit of a call again. Servers report it only to a client that listens. */
@@ -53,19 +54,38 @@ export function createToolDiscoveryClient(
 }
 
 /** Connect within `timeout` ms. The SDK limits only the first request, not the wait for the connection before it. */
-export async function connectWithin(client: Client, transport: Parameters<Client['connect']>[0], timeout = 60_000): Promise<void> {
+export async function connectWithin(
+  client: Client,
+  transport: Parameters<Client['connect']>[0],
+  timeout = 60_000,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      // As the SDK reports a request that timed out.
-      reject(Object.assign(new Error(`MCP error -32001: Request timed out. The server did not answer within ${timeout} ms.`), { code: -32001 }));
-      transport.close().catch(() => {});
-    }, timerDelay(timeout));
-  });
+  let onAbort: (() => void) | undefined;
+  const guards: Array<Promise<never>> = [
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // As the SDK reports a request that timed out.
+        reject(Object.assign(new Error(`MCP error -32001: Request timed out. The server did not answer within ${timeout} ms.`), { code: -32001 }));
+        transport.close().catch(() => {});
+      }, timerDelay(timeout));
+    }),
+  ];
+  if (signal) {
+    guards.push(new Promise<never>((_, reject) => {
+      onAbort = () => {
+        reject(signal.reason);
+        transport.close().catch(() => {});
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }));
+  }
   try {
-    await Promise.race([client.connect(transport, { timeout }), late]);
+    await Promise.race([client.connect(transport, signal ? { timeout, signal } : { timeout }), ...guards]);
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -121,4 +141,69 @@ export const MCP_TOOL = Symbol.for('praisonai.mcp-tool');
 export function markMcpTool<T extends object>(tool: T): T {
   // Not enumerable: a copy or a log of the tool looks as before.
   return Object.defineProperty(tool, MCP_TOOL, { value: true });
+}
+
+/** What the MCP clients that give an agent tools share: the tools, one connection at a time, and its end. @internal */
+export abstract class MCPToolClient implements Iterable<MCPTool> {
+  tools: MCPTool[] = [];
+  /** Set by the subclass: here it would become a visible field, also where it has to stay hidden. */
+  protected abstract client: Client | null;
+  protected abstract debug: boolean;
+
+  private readonly setConnected = createMcpLifecycle(signal => this.openClient(signal), () => this.closeClient());
+
+  /** Set `client`, connect it, and set `tools`. */
+  protected abstract loadTools(signal: AbortSignal): Promise<void>;
+
+  /** The client's name in messages. */
+  protected get label(): string {
+    return 'MCP client';
+  }
+
+  initialize(): Promise<void> {
+    return this.setConnected(true);
+  }
+
+  private async openClient(signal: AbortSignal): Promise<void> {
+    try {
+      await this.loadTools(signal);
+    } catch (error) {
+      if (this.client) {
+        await this.client.close().catch(() => {});
+        this.client = null;
+      }
+      throw connectFailed(`Failed to initialize ${this.label}`, error);
+    }
+  }
+
+  [Symbol.iterator](): Iterator<MCPTool> {
+    return this.tools[Symbol.iterator]();
+  }
+
+  toOpenAITools() {
+    return this.tools.map(t => t.toOpenAITool());
+  }
+
+  close(): Promise<void> {
+    return this.setConnected(false);
+  }
+
+  private async closeClient(): Promise<void> {
+    const client = this.client;
+    this.client = null;
+    this.tools = [];
+    if (client) {
+      try {
+        await client.close();
+      } catch (error) {
+        if (this.debug) {
+          console.warn(`Error closing ${this.label}:`, error);
+        }
+      }
+    }
+  }
+
+  get isConnected(): boolean {
+    return this.client !== null;
+  }
 }

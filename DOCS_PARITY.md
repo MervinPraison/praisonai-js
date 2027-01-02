@@ -18,8 +18,8 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | Category | Features | Docs | Lines |
 |----------|----------|------|-------|
 | ✅ AGUI | 2 | 1 | 189 |
-| ✅ AI SDK | 39 | 8 | 1148 |
-| ✅ Agent | 132 | 7 | 3706 |
+| ✅ AI SDK | 39 | 8 | 1150 |
+| ✅ Agent | 132 | 7 | 3807 |
 | ✅ Agent-to-Agent (A2A) | 16 | 1 | 273 |
 | ✅ Agent-to-User (A2U) | 6 | 1 | 199 |
 | ✅ Approval | 20 | 1 | 617 |
@@ -28,27 +28,27 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Autonomy | 7 | 1 | 351 |
 | ✅ Bots | 23 | 1 | 840 |
 | ✅ Budget | 2 | 1 | 453 |
-| ✅ CLI | 14 | 1 | 289 |
+| ✅ CLI | 14 | 1 | 322 |
 | ✅ Caching | 2 | 1 | 108 |
 | ✅ Callbacks | 3 | 1 | 205 |
 | ✅ Chat | 9 | 1 | 245 |
-| ✅ Chunking | 3 | 2 | 322 |
+| ✅ Chunking | 3 | 2 | 324 |
 | ✅ Citations | 3 | 1 | 197 |
 | ✅ Code Execution | 11 | 4 | 704 |
 | ✅ Conditions | 1 | 1 | 244 |
-| ✅ Configuration | 5 | 1 | 281 |
-| ✅ Context Management | 36 | 2 | 311 |
+| ✅ Configuration | 5 | 1 | 282 |
+| ✅ Context Management | 36 | 2 | 325 |
 | ✅ Criteria | 1 | 1 | 191 |
 | ✅ Database | 18 | 2 | 343 |
 | ✅ Display | 22 | 1 | 243 |
-| ✅ Embeddings | 14 | 3 | 657 |
-| ✅ Evaluation | 11 | 4 | 836 |
+| ✅ Embeddings | 14 | 3 | 661 |
+| ✅ Evaluation | 11 | 4 | 838 |
 | ✅ Events | 4 | 1 | 171 |
 | ✅ Execution | 6 | 1 | 203 |
 | ✅ Failover | 5 | 1 | 143 |
 | ✅ Files | 18 | 1 | 258 |
 | ✅ Flow | 11 | 2 | 576 |
-| ✅ Gateway | 10 | 1 | 1086 |
+| ✅ Gateway | 10 | 1 | 1182 |
 | ✅ Guardrails | 19 | 3 | 673 |
 | ✅ Handoffs | 17 | 1 | 503 |
 | ✅ Hooks | 8 | 1 | 315 |
@@ -57,15 +57,15 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Knowledge | 39 | 2 | 586 |
 | ✅ LLM | 29 | 2 | 344 |
 | ✅ Loops | 11 | 1 | 360 |
-| ✅ MCP | 26 | 5 | 1050 |
-| ✅ Memory | 24 | 4 | 890 |
+| ✅ MCP | 26 | 5 | 1053 |
+| ✅ Memory | 24 | 4 | 894 |
 | ✅ Middleware | 2 | 1 | 254 |
 | ✅ OCR | 7 | 1 | 199 |
-| ✅ Observability | 12 | 28 | 3528 |
+| ✅ Observability | 12 | 28 | 3530 |
 | ✅ Optimizer | 2 | 1 | 146 |
 | ✅ Output | 4 | 1 | 243 |
 | ✅ Parallel Execution | 12 | 2 | 223 |
-| ✅ Planning | 11 | 2 | 278 |
+| ✅ Planning | 11 | 2 | 323 |
 | ✅ Plugins | 9 | 2 | 579 |
 | ✅ Prompts | 4 | 2 | 261 |
 | ✅ Providers | 26 | 116 | 9860 |
@@ -77,24 +77,24 @@ This report compares **TypeScript/JavaScript SDK feature categories** against **
 | ✅ Retrieval | 5 | 1 | 213 |
 | ✅ Routing | 1 | 1 | 306 |
 | ✅ Sandbox | 8 | 2 | 353 |
-| ✅ Scheduler | 2 | 2 | 432 |
+| ✅ Scheduler | 2 | 2 | 434 |
 | ✅ Security | 2 | 1 | 206 |
-| ✅ Sessions | 22 | 2 | 334 |
-| ✅ Skills | 10 | 2 | 332 |
+| ✅ Sessions | 22 | 2 | 410 |
+| ✅ Skills | 10 | 2 | 335 |
 | ✅ Streaming | 2 | 4 | 775 |
-| ✅ Tasks | 11 | 2 | 748 |
+| ✅ Tasks | 11 | 2 | 775 |
 | ✅ Teams | 11 | 1 | 205 |
 | ✅ Telemetry | 7 | 2 | 322 |
 | ✅ Templates | 1 | 2 | 279 |
 | ✅ Token Management | 1 | 1 | 165 |
-| ✅ Tools | 60 | 19 | 3416 |
+| ✅ Tools | 60 | 19 | 3419 |
 | ✅ Tracing | 12 | 3 | 428 |
 | ✅ Vector Store | 10 | 2 | 558 |
 | ✅ Video | 4 | 1 | 246 |
 | ✅ Vision | 4 | 1 | 182 |
 | ✅ Voice | 1 | 2 | 391 |
 | ✅ Web | 8 | 1 | 253 |
-| ✅ Workflows | 11 | 4 | 1440 |
+| ✅ Workflows | 11 | 4 | 1442 |
 
 ## Undocumented Categories (Need Documentation)
 
