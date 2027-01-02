@@ -124,20 +124,24 @@ export async function exitWithNormalizedError(
   process.exit(cliError.exitCode);
 }
 
-/** Report a problem the command found itself, in the chosen output format, and exit. */
+/** Report a problem the command found itself, in the chosen output format, and exit. `hint` prints more, as text only. */
 export async function exitWithError(
   outputFormat: string,
   message: string,
-  { code = ERROR_CODES.UNKNOWN, exitCode = EXIT_CODES.RUNTIME_ERROR }: { code?: ErrorCode; exitCode?: number } = {}
+  { code = ERROR_CODES.UNKNOWN, exitCode = EXIT_CODES.RUNTIME_ERROR, hint }:
+    { code?: ErrorCode; exitCode?: number; hint?: () => void | Promise<void> } = {}
 ): Promise<never> {
   if (outputFormat === 'json') outputJson(formatError(code, message));
-  else await pretty.error(message);
+  else {
+    await pretty.error(message);
+    await hint?.();
+  }
   process.exit(exitCode);
 }
 
 /** `exitWithError` for an argument that was left out. */
-export function exitMissingArg(outputFormat: string, message: string): Promise<never> {
-  return exitWithError(outputFormat, message, { code: ERROR_CODES.MISSING_ARG, exitCode: EXIT_CODES.INVALID_ARGUMENTS });
+export function exitMissingArg(outputFormat: string, message: string, hint?: () => void | Promise<void>): Promise<never> {
+  return exitWithError(outputFormat, message, { code: ERROR_CODES.MISSING_ARG, exitCode: EXIT_CODES.INVALID_ARGUMENTS, hint });
 }
 
 /** Report a problem and exit, for a command whose JSON is plain `{ success, error }`. */

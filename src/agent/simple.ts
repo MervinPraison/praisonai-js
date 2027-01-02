@@ -16,7 +16,7 @@ import { addToolResults, leavingOutPictures, withPictures } from './features/too
 import { ranOutOfTime, resolveTimeLimit, runTurnUntil } from './features/turn-end';
 import { handoffTools, runToolCalls, toolObjects, type ToolAnswer, type ToolHost, type ToolTurn } from './loop/tool-calls';
 import { roundToolChoice } from './features/step-limit';
-import { completeToolRounds, ConversationWindow, followModel, replayedMessages, restoredMessages } from './features/conversation-window';
+import { completeToolRounds, ConversationWindow, followModel, replayedMessages } from './features/conversation-window';
 import { flatTools, providerPort, servicePort } from './loop/model-port';
 import { runLoop } from './loop/run-loop';
 import type { LoopMessage, ModelPort } from './loop/types';
@@ -1638,14 +1638,15 @@ export class Agent {
     
     try {
       // Restore previous messages from DB
-      const history = await this.dbAdapter.getMessages(this.sessionId, this.historyLimit);
+      const { readOwnChat, restoredMessages } = await import('./loop/saved-turn');
+      const { rows: history, limited } = await readOwnChat(this.dbAdapter, this.sessionId, this.historyLimit);
       // dbInitialized: setHistory() was called while the rows were being read.
       if (history.length > 0 && !this.dbInitialized) {
         // Turns taken since a failed read are in memory, and may be saved as well.
         const first = saved ? history.findIndex(m => saved.has(m.id)) : -1;
         const split = first < 0 ? history.length : first;
         this.messages = [
-          ...restoredMessages(history.slice(0, split), history.length >= this.historyLimit),
+          ...restoredMessages(history.slice(0, split), limited),
           ...(saved ? this.messages : []),
           ...restoredMessages(history.slice(split).filter(m => !saved!.has(m.id))),
         ];
@@ -2228,7 +2229,12 @@ export class Agent {
       // rows share a time: not every store keeps such rows in the order they came.
       const questionAt = Math.max(askedAt, this._lastSavedAt + 1);
       const answerAt = (this._lastSavedAt = Math.max(Date.now(), questionAt + toolRounds.length + 1));
-      await saved.keep(kept, questionAt, answerAt, scope ? undefined : this._savedUnrestored, durable && ((at) => durable.rowId(at === kept.length - 1 ? 'answer' : at)));
+      await saved.keep(
+        kept, questionAt, answerAt,
+        scope ? undefined : this._savedUnrestored,
+        durable && ((at) => durable.rowId(at === kept.length - 1 ? 'answer' : at)),
+        scope?.branch,
+      );
     }
     return response;
   }

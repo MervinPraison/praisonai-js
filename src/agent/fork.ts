@@ -9,6 +9,7 @@ import { Memory } from '../memory/memory';
 import type { Agent } from './simple';
 import { randomUUID } from '../utils/uuid';
 import { registerScopedAgent, shareTurnSeed } from './run-scope';
+import { makerOf } from './agent-source';
 
 /** Agent set-up that runs once on the template, so copies start ready. */
 export const PREPARE_STEPS = [
@@ -61,9 +62,21 @@ export function sharesMemory(agent: Agent): boolean {
     return Boolean(memory?.source || (memory?.store && !(memory.store instanceof Memory)));
 }
 
-/** A copy of an SDK Agent with an empty conversation, bound to `sessionId` when given. */
+/**
+ * A copy of an SDK Agent with an empty conversation, bound to `sessionId` when given.
+ * When a function made `template`, the function makes this one as well.
+ */
 export function forkAgent(template: any, sessionId?: string): any {
-    const fork: Agent = copyInstance(template);
+    const maker = makerOf(template);
+    if (!maker && template) {
+        for (const k of ['chat', 'stream', 'start']) {
+            if (typeof Object.getOwnPropertyDescriptor(template, k)?.value === 'function') {
+                throw new Error(`Agent has own '${k}'; pass a factory function (() => new ...) instead.`);
+            }
+        }
+    }
+    const fork: Agent = maker?.() ?? copyInstance(template);
+    if (!isSdkAgent(fork)) return fork;
     const fields = fork as unknown as Record<string, any>;
     for (const key of PER_SESSION_HELPERS) {
         if (fork[key]) fields[key] = copyInstance(fields[key]);

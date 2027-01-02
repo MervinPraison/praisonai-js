@@ -10,17 +10,22 @@ import {
   type ToolApprovalRequest,
 } from '../ai/tool-approval';
 import type { ToolContext } from '../tools/decorator';
+import { nodeBuiltin } from '../utils/node-builtin';
 
 export interface ComputerUseConfig {
-  /** Enable browser control */
+  /** @deprecated Has no effect: what an agent can control is what your `tools` do. */
   browser?: boolean;
-  /** Enable desktop control */
+  /** @deprecated Has no effect: what an agent can control is what your `tools` do. */
   desktop?: boolean;
   /** Require human approval for actions (default: true) */
   requireApproval?: boolean;
-  /** Screenshot directory */
+  /** Save every screenshot in this folder. It is made when it is missing. */
   screenshotDir?: string;
-  /** Action timeout in ms (default: 30000) */
+  /**
+   * How long one of your functions may take, in ms (default: 30000). `0` sets no
+   * limit. `execute` has a limit only when you set this, `wait` never has one.
+   * The time a person takes to approve does not count.
+   */
   timeout?: number;
   /** Custom tool implementations */
   tools?: Partial<ComputerUseTools>;
@@ -90,7 +95,6 @@ export interface ComputerAction {
  * const page = await browser.newPage();
  * 
  * const computer = createComputerUse({
- *   browser: true,
  *   tools: {
  *     screenshot: async () => {
  *       const buffer = await page.screenshot();
@@ -114,248 +118,138 @@ export function createComputerUse(config: ComputerUseConfig = {}): ComputerUseCl
   return new ComputerUseClient(config);
 }
 
+const DEFAULT_TIMEOUT = 30000, MAX_TIMEOUT = 2 ** 31 - 1, MAX_WAIT = 60000;
+
 export class ComputerUseClient {
   private config: ComputerUseConfig;
   private tools: ComputerUseTools;
   private approvalCallback?: (action: ComputerAction) => Promise<boolean>;
 
   constructor(config: ComputerUseConfig = {}) {
-    this.config = {
-      requireApproval: true,
-      timeout: 30000,
-      ...config,
+    this.config = { requireApproval: true, ...config };
+    const t: any = config.tools, w = (m: string, ...a: any[]) => console.warn(`Computer Use: ${m} called but no implementation provided`, ...a);
+    const noop = (...a: any[]) => (w('action', a), Promise.resolve());
+    const out: any = {
+      screenshot: t?.screenshot || (async () => (w('screenshot()'), { base64: '', width: 0, height: 0 })),
+      getScreenSize: t?.getScreenSize || (async () => ({ width: 1920, height: 1080 })),
+      wait: t?.wait || ((ms: number) => new Promise(r => setTimeout(r, ms))),
+      execute: t?.execute || (async (cmd: string) => (w('execute()'), `[No-op] Would execute: ${cmd}`)),
     };
-
-    // Initialize with safe no-op tools
-    this.tools = {
-      screenshot: config.tools?.screenshot || this.noOpScreenshot,
-      click: config.tools?.click || this.noOpAction,
-      doubleClick: config.tools?.doubleClick || this.noOpAction,
-      type: config.tools?.type || this.noOpAction,
-      key: config.tools?.key || this.noOpAction,
-      moveMouse: config.tools?.moveMouse || this.noOpAction,
-      scroll: config.tools?.scroll || this.noOpAction,
-      getScreenSize: config.tools?.getScreenSize || (async () => ({ width: 1920, height: 1080 })),
-      wait: config.tools?.wait || (async (ms: number) => new Promise(r => setTimeout(r, ms))),
-      execute: config.tools?.execute || this.noOpExecute,
-    };
+    for (const k of 'click doubleClick type key moveMouse scroll'.split(' ')) out[k] = t?.[k] || noop;
+    this.tools = out;
   }
 
   /**
    * Set the approval callback for actions.
    */
-  onApproval(callback: (action: ComputerAction) => Promise<boolean>): this {
-    this.approvalCallback = callback;
-    return this;
+  onApproval(cb: (action: ComputerAction) => Promise<boolean>): this { this.approvalCallback = cb; return this; }
+
+  /** Ask for approval, then run one of the user's functions, for no longer than `timeout`. */
+  private async perform<T>(type: ComputerAction['type'], params?: Record<string, any>, ms = this.config.timeout ?? DEFAULT_TIMEOUT): Promise<T> {
+    const a: ComputerAction = params ? { type, params, requiresApproval: true } : { type };
+    if (this.config.requireApproval && !(this.approvalCallback ? await this.approvalCallback(a) : (console.warn('Computer Use: Action requires approval but no callback set', a), false)))
+      throw new Error(`${type[0].toUpperCase()}${type.slice(1)} action denied`);
+    return this.limited(type, () => (this.tools[type] as (...x: any[]) => Promise<T>)(...(params ? Object.values(params) : [])), ms);
+  }
+
+  private async limited<T>(name: string, run: () => Promise<T>, ms = this.config.timeout ?? DEFAULT_TIMEOUT): Promise<T> {
+    if (!(ms > 0 && ms <= MAX_TIMEOUT)) return run();
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([run(), new Promise<never>((_, rej) => {
+        t = setTimeout(() => rej(new Error(`Computer Use: ${name} did not finish within ${ms} ms (option "timeout"). It may still be running.`)), ms);
+        (t as { unref?: () => void }).unref?.();
+      })]);
+    } finally { clearTimeout(t); }
+  }
+
+  /** Write a screenshot to `screenshotDir`; returns the path. */
+  private async save(b64: string, dir: string): Promise<string> {
+    const [{ promises: fs }, path, { randomUUID }] = await Promise.all([nodeBuiltin('fs'), nodeBuiltin('path'), nodeBuiltin('crypto')]);
+    const b = Buffer.from(b64.replace(/^data:[^,]*,/, ''), 'base64');
+    const f = path.join(dir, `screenshot-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.${b[0] === 0xff ? 'jpg' : b.toString('latin1', 8, 12) === 'WEBP' ? 'webp' : 'png'}`);
+    await fs.mkdir(dir, { recursive: true });
+    // A screen can show private things: only the user may read the file.
+    await fs.writeFile(f, b, { mode: 0o600 });
+    return f;
   }
 
   /**
-   * No-op screenshot implementation.
-   */
-  private async noOpScreenshot(): Promise<ScreenshotResult> {
-    console.warn('Computer Use: screenshot() called but no implementation provided');
-    return {
-      base64: '',
-      width: 0,
-      height: 0,
-    };
-  }
-
-  /**
-   * No-op action implementation.
-   */
-  private async noOpAction(...args: any[]): Promise<void> {
-    console.warn('Computer Use: action called but no implementation provided', args);
-  }
-
-  /**
-   * No-op execute implementation.
-   */
-  private async noOpExecute(command: string): Promise<string> {
-    console.warn('Computer Use: execute() called but no implementation provided');
-    return `[No-op] Would execute: ${command}`;
-  }
-
-  /**
-   * Request approval for an action.
-   */
-  private async requestApproval(action: ComputerAction): Promise<boolean> {
-    if (!this.config.requireApproval) {
-      return true;
-    }
-
-    if (this.approvalCallback) {
-      return await this.approvalCallback(action);
-    }
-
-    // Default: deny if no callback
-    console.warn('Computer Use: Action requires approval but no callback set', action);
-    return false;
-  }
-
-  /**
-   * Take a screenshot.
+   * Take a screenshot. With `screenshotDir` it is saved there, and `path` says where.
    */
   async screenshot(): Promise<ScreenshotResult> {
-    const action: ComputerAction = { type: 'screenshot' };
-    if (!(await this.requestApproval(action))) {
-      throw new Error('Screenshot action denied');
-    }
-    return await this.tools.screenshot();
+    const r = await this.perform<ScreenshotResult>('screenshot');
+    const d = this.config.screenshotDir;
+    return !d || !r.base64 || r.path ? r : { ...r, path: await this.save(r.base64, d) };
   }
 
   /**
    * Click at coordinates.
    */
-  async click(x: number, y: number, button: 'left' | 'right' | 'middle' = 'left'): Promise<void> {
-    const action: ComputerAction = { type: 'click', params: { x, y, button }, requiresApproval: true };
-    if (!(await this.requestApproval(action))) {
-      throw new Error('Click action denied');
-    }
-    await this.tools.click(x, y, button);
-  }
+  click(x: number, y: number, button: 'left' | 'right' | 'middle' = 'left'): Promise<void> { return this.perform('click', { x, y, button }); }
+
+  /**
+   * Double click at coordinates.
+   */
+  doubleClick(x: number, y: number): Promise<void> { return this.perform('doubleClick', { x, y }); }
+
+  /**
+   * Move the mouse to coordinates.
+   */
+  moveMouse(x: number, y: number): Promise<void> { return this.perform('moveMouse', { x, y }); }
+
+  /**
+   * Scroll.
+   */
+  scroll(direction: 'up' | 'down' | 'left' | 'right', amount?: number): Promise<void> { return this.perform('scroll', { direction, amount }); }
 
   /**
    * Type text.
    */
-  async type(text: string): Promise<void> {
-    const action: ComputerAction = { type: 'type', params: { text }, requiresApproval: true };
-    if (!(await this.requestApproval(action))) {
-      throw new Error('Type action denied');
-    }
-    await this.tools.type(text);
-  }
+  type(text: string): Promise<void> { return this.perform('type', { text }); }
 
   /**
    * Press a key.
    */
-  async key(key: string): Promise<void> {
-    const action: ComputerAction = { type: 'key', params: { key }, requiresApproval: true };
-    if (!(await this.requestApproval(action))) {
-      throw new Error('Key action denied');
-    }
-    await this.tools.key(key);
-  }
+  key(key: string): Promise<void> { return this.perform('key', { key }); }
 
   /**
    * Execute a command.
    */
-  async execute(command: string): Promise<string> {
-    const action: ComputerAction = { type: 'execute', params: { command }, requiresApproval: true };
-    if (!(await this.requestApproval(action))) {
-      throw new Error('Execute action denied');
-    }
-    return await this.tools.execute(command);
-  }
+  execute(command: string): Promise<string> { return this.perform('execute', { command }, this.config.timeout ?? 0); }
 
   /**
    * Get tools for use with an agent.
    * An Agent takes them as a list: `tools: Object.values(computer.getTools())`.
    * `parallel: false`: there is one screen, so an Agent runs them one by one, in order.
+   * Double click, mouse move, wait and screen size are there when you supplied the function.
    */
   getTools(): Record<string, any> {
-    return {
-      computer_screenshot: {
-        name: 'computer_screenshot',
-        parallel: false,
-        description: 'Take a screenshot of the current screen',
-        parameters: { type: 'object', properties: {} },
-        execute: async (_args?: unknown, context?: ToolContext) => {
-          const result = await this.screenshot();
-          const text = JSON.stringify({ width: result.width, height: result.height, hasImage: !!result.base64 });
-          // An Agent shows its model the picture. Hooks and any other caller get the text.
-          if (result.base64) context?.addPicture?.({ type: 'image', image: result.base64 });
-          return text;
-        },
-      },
-      computer_click: {
-        name: 'computer_click',
-        parallel: false,
-        description: 'Click at specific coordinates on the screen',
-        parameters: {
-          type: 'object',
-          properties: {
-            x: { type: 'number', description: 'X coordinate' },
-            y: { type: 'number', description: 'Y coordinate' },
-            button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button' },
-          },
-          required: ['x', 'y'],
-        },
-        execute: async ({ x, y, button }: { x: number; y: number; button?: 'left' | 'right' | 'middle' }) => {
-          await this.click(x, y, button);
-          return 'Clicked successfully';
-        },
-      },
-      computer_type: {
-        name: 'computer_type',
-        parallel: false,
-        description: 'Type text using the keyboard',
-        parameters: {
-          type: 'object',
-          properties: {
-            text: { type: 'string', description: 'Text to type' },
-          },
-          required: ['text'],
-        },
-        execute: async ({ text }: { text: string }) => {
-          await this.type(text);
-          return 'Typed successfully';
-        },
-      },
-      computer_key: {
-        name: 'computer_key',
-        parallel: false,
-        description: 'Press a key or key combination (e.g., "Enter", "Control+C")',
-        parameters: {
-          type: 'object',
-          properties: {
-            key: { type: 'string', description: 'Key or key combination to press' },
-          },
-          required: ['key'],
-        },
-        execute: async ({ key }: { key: string }) => {
-          await this.key(key);
-          return 'Key pressed successfully';
-        },
-      },
-      computer_scroll: {
-        name: 'computer_scroll',
-        parallel: false,
-        description: 'Scroll the screen',
-        parameters: {
-          type: 'object',
-          properties: {
-            direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
-            amount: { type: 'number', description: 'Scroll amount in pixels' },
-          },
-          required: ['direction'],
-        },
-        execute: async ({ direction, amount }: { direction: 'up' | 'down' | 'left' | 'right'; amount?: number }) => {
-          const action: ComputerAction = { type: 'scroll', params: { direction, amount }, requiresApproval: true };
-          if (!(await this.requestApproval(action))) {
-            throw new Error('Scroll action denied');
-          }
-          await this.tools.scroll(direction, amount);
-          return 'Scrolled successfully';
-        },
-      },
-      computer_execute: {
-        name: 'computer_execute',
-        parallel: false,
-        description: 'Execute a shell command (requires approval)',
-        parameters: {
-          type: 'object',
-          properties: {
-            command: { type: 'string', description: 'Shell command to execute' },
-          },
-          required: ['command'],
-        },
-        execute: async ({ command }: { command: string }) => {
-          const result = await this.execute(command);
-          return result;
-        },
-      },
-    };
+    const t = this.config.tools ?? {};
+    const s = (d?: string, e?: string[]) => ({ type: 'string', ...(d && { description: d }), ...(e && { enum: e }) });
+    const n = (d: string) => ({ type: 'number', description: d });
+    const xy = ['x', 'y'], pt = { x: n('X coordinate'), y: n('Y coordinate') };
+    const ok = (fn: (a: any) => Promise<unknown>, v: string) => async (a: any) => (await fn(a), `${v} successfully`);
+    const out: Record<string, any> = {};
+    for (const [on, k, description, properties, required, execute] of [
+      [1, 'screenshot', 'Take a screenshot of the current screen', {}, 0, async (_a?: unknown, c?: ToolContext) => {
+        const r = await this.screenshot();
+        if (r.base64) c?.addPicture?.({ type: 'image', image: r.base64 });
+        return JSON.stringify({ width: r.width, height: r.height, hasImage: !!r.base64 });
+      }],
+      [1, 'click', 'Click at specific coordinates on the screen', { ...pt, button: s('Mouse button', ['left', 'right', 'middle']) }, xy, ok(a => this.click(a.x, a.y, a.button), 'Clicked')],
+      [1, 'type', 'Type text using the keyboard', { text: s('Text to type') }, ['text'], ok(a => this.type(a.text), 'Typed')],
+      [1, 'key', 'Press a key or key combination (e.g., "Enter", "Control+C")', { key: s('Key or key combination to press') }, ['key'], ok(a => this.key(a.key), 'Key pressed')],
+      [1, 'scroll', 'Scroll the screen', { direction: s('', ['up', 'down', 'left', 'right']), amount: n('Scroll amount in pixels') }, ['direction'], ok(a => this.scroll(a.direction, a.amount), 'Scrolled')],
+      [1, 'execute', 'Execute a shell command (requires approval)', { command: s('Shell command to execute') }, ['command'], (a: any) => this.execute(a.command)],
+      [t.doubleClick, 'double_click', 'Double click at specific coordinates on the screen', pt, xy, ok(a => this.doubleClick(a.x, a.y), 'Double clicked')],
+      [t.moveMouse, 'move_mouse', 'Move the mouse to specific coordinates without clicking', pt, xy, ok(a => this.moveMouse(a.x, a.y), 'Moved')],
+      [t.wait, 'wait', `Wait, for example until a page has loaded (at most ${MAX_WAIT} ms)`, { ms: n('Milliseconds to wait') }, ['ms'], async ({ ms }: { ms: number }) => { const v = Math.min(Math.max(+ms || 0, 0), MAX_WAIT); await this.tools.wait(v); return `Waited ${v} ms`; }],
+      [t.getScreenSize, 'screen_size', 'Get the width and height of the screen in pixels', {}, 0, async () => JSON.stringify(await this.limited('getScreenSize', () => this.tools.getScreenSize()))],
+    ] as const) {
+      if (on) out[`computer_${k}`] = { name: `computer_${k}`, parallel: false, description, parameters: { type: 'object', properties, ...(required && { required }) }, execute };
+    }
+    return out;
   }
 }
 
@@ -367,17 +261,12 @@ export class ComputerUseClient {
 export function createCLIApprovalPrompt(
   options?: Parameters<typeof createToolApprovalPrompt>[0]
 ): (request: ComputerAction | ToolApprovalRequest, context?: { signal?: AbortSignal }) => Promise<boolean> {
-  return (request, context) => {
-    if ('toolName' in request) return createToolApprovalPrompt(options)(request, context);
-    const { type, params } = request;
-    const ask = createToolApprovalPrompt({
-      promptMessage: () => `\n⚠️  Approve action: ${type}${params ? `: ${JSON.stringify(params)}` : ''}? (y/n) `,
-      ...options,
-      // An answer about a computer action may also be piped in.
-      input: options?.input ?? process.stdin,
-    });
-    return ask({ requestId: '', toolInvocationId: '', toolName: type, input: params, timestamp: Date.now() }, context);
-  };
+  return (req, ctx) => ('toolName' in req
+    ? createToolApprovalPrompt(options)(req, ctx)
+    : createToolApprovalPrompt({
+        promptMessage: () => `\n⚠️  Approve action: ${req.type}${req.params ? `: ${JSON.stringify(req.params)}` : ''}? (y/n) `,
+        ...options, input: options?.input ?? process.stdin,
+      })({ requestId: '', toolInvocationId: '', toolName: req.type, input: req.params, timestamp: Date.now() }, ctx));
 }
 
 /**
@@ -402,25 +291,17 @@ export async function createComputerUseAgent(options: {
   approvalMode?: 'cli' | 'auto' | 'custom';
   onApproval?: (action: ComputerAction) => Promise<boolean>;
   tools?: Partial<ComputerUseTools>;
+  timeout?: number;
+  screenshotDir?: string;
 }): Promise<any> {
   const { Agent } = await import('../agent/simple');
-  
-  const computer = createComputerUse({
-    requireApproval: options.approvalMode !== 'auto',
-    tools: options.tools,
-  });
-
-  if (options.approvalMode === 'cli') {
-    computer.onApproval(createCLIApprovalPrompt());
-  } else if (options.approvalMode === 'custom' && options.onApproval) {
-    computer.onApproval(options.onApproval);
-  }
-
-  const computerTools = computer.getTools();
-
+  const { instructions, model, approvalMode: m, onApproval, tools, timeout, screenshotDir } = options;
+  const c = createComputerUse({ requireApproval: m !== 'auto', tools, timeout, screenshotDir });
+  const cb = m === 'cli' ? createCLIApprovalPrompt() : m === 'custom' && onApproval;
+  if (cb) c.onApproval(cb);
   return new Agent({
-    instructions: options.instructions || 'You are a computer use assistant. You can take screenshots, click, type, and execute commands to help the user.',
-    llm: options.model || 'gpt-6-luna',
-    tools: Object.values(computerTools),
+    instructions: instructions || 'You are a computer use assistant. You can take screenshots, click, type, and execute commands to help the user.',
+    llm: model || 'gpt-6-luna',
+    tools: Object.values(c.getTools()),
   });
 }

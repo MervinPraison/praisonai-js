@@ -111,7 +111,8 @@ async function ask(agent: any, prompt: string, context: WorkflowContext | undefi
 /**
  * One agent turn of a step. An agent that several items or branches use at the
  * same time continues its fork's conversation, so they do not read each other
- * (Python: `Agent._fork_history`). The turn is still saved with the agent's session.
+ * (Python: `Agent._fork_history`). The turn is saved with the agent's session as a
+ * record of the branch, and is not part of the agent's own chat after a restart.
  *
  * @param options - per-call options, for an `Agent`.
  */

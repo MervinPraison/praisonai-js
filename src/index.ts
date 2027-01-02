@@ -986,6 +986,7 @@ export {
 // System One / Jev decision models (Ollama /v1/systemone, TypeSafe)
 export {
   KNOWN_DECISION_MODELS,
+  asystemOne,
   choiceQuestion,
   getChoice,
   getNoul,
@@ -995,13 +996,16 @@ export {
   resolveSystemOneBaseUrl,
   scoreQuestion,
   systemOne,
+  DecisionTriageRouter,
   defaultTicketTriageQuestions,
+  triageDecision,
   triagedStart,
 } from './decisions';
 export type { QuestionSpec, SystemOneAnswer, SystemOneOptions, SystemOneResult } from './decisions';
 export type {
   DecisionRoutePlan,
   RouteTarget,
+  TriageDecisionOptions,
   AgentLike as DecisionAgentLike,
 } from './decisions';
 
